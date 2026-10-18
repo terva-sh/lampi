@@ -27,7 +27,7 @@ claim:
   expires_at: null
 archive: null
 created_at: 2026-10-18T04:52:20Z
-updated_at: 2026-10-18T04:52:30Z
+updated_at: 2026-10-18T05:05:19Z
 created_by:
   id: agent:codex/memory-e2fc465b
   name: ""
@@ -50,3 +50,11 @@ The owner asked to prepare update scripts for this machine and the remaining cap
 ## Implementation plan
 
 After publication, download and verify all release archives. Adapt the established root-run local lake bundle for the current installed fe787a4 dogfood binary, retaining strict service/config preconditions, stopped-lake backup/fsck/counts/schema/identity checks, atomic installation, authentication/public health checks, and automatic binary rollback. Prepare a portable per-agent Python orchestrator for Linux systemd user units and macOS launchd using explicit or documented config/state/binary paths. Check all configured lakes run at least v0.9.0, take private verified stopped-agent backups, install the checksum-verified released binary atomically, preserve .prev and configuration, resume the prior service state, and verify a fresh successful sync. Provide dry-run/rollback modes, no guessed SSH inventory, and a fleet canary/serial rollout runbook. Validate with synthetic fake service/CLI fixtures, syntax checks, release archive smoke checks and existing local backup rehearsal. Publish the credential-free reusable script through a PR and retain local host coordinates only in the external handoff. Execute no live rollout.
+
+## Notes
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:05:19Z
+
+Prepared reusable deploy/updates/update-agent-v0.9.0.py and fleet runbook. It targets exact released commit 6599d7c2cebb, checks every lake for healthy stable >=v0.9.0, verifies the running executable, requires explicit --apply, pauses capture, verifies private config/token/state/binary copies, invokes checksum-verifying native self-update without restart, resumes and waits for every lake's successful fresh sync, verifies the running executable again, and restores the old binary on install/restart/sync failure. Explicit rollback preserves current watermarks. Symlink backup sources fail closed. Linux user systemd and macOS launchd use documented service names; other/custom layouts need their own procedure. Shell/service environment must match, including external token paths. No current SSH endpoint/account inventory exists in the deployment docs, so use the per-machine script with established access rather than guessing remote coordinates.
+
+Seven isolated tests cover lake version/health compatibility, preflight, successful preservation, partially successful install rollback, sync-failure rollback, symlink refusal and explicit rollback without reverting watermarks. The workstation root wrapper will adapt the existing verified deployment script after release archive verification; no live rollout has run.
