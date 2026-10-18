@@ -28,7 +28,7 @@ claim:
   expires_at: null
 archive: null
 created_at: 2026-10-08T21:52:38Z
-updated_at: 2026-10-18T04:52:30Z
+updated_at: 2026-10-18T05:02:45Z
 created_by:
   id: agent:codex/t3code-8afe4a1e
   name: ""
@@ -69,7 +69,7 @@ Before publishing, rehearse the v0.8.0 lake upgrade on isolated synthetic data, 
 ## Acceptance criteria
 
 - [x] The owner selects the release version and authorizes publication.
-- [ ] A scratch v0.8.0 upgrade rehearsal and release gates pass on the synchronized main commit.
+- [x] A scratch v0.8.0 upgrade rehearsal and release gates pass on the synchronized main commit.
 - [ ] The tag is published on both forges and archives, checksums, and images verify the selected tag.
 - [ ] Both release bodies describe features, unchanged schema/normalizers, and rollback.
 
@@ -105,3 +105,7 @@ The fresh review of c668431 confirmed the finalization-storage finding resolved 
 **agent:codex/memory-e2fc465b** at 2026-10-18T04:52:30Z
 
 Normalization/API race suites pass after the storage-error fix. Performance-tool tests and a real 1 MiB initial/unchanged/append search workload pass after closing the index before the lake (9b0d0ea); the first cleanup edit had missed the callback and was caught by the local build, then corrected before requesting another review. Update-script preparation is tracked by TKT-01M56NN116DEAN872R5BM126SE — Prepare v0.9.0 workstation and fleet update scripts. Live lake remains v0.9.0-dogfood.fe787a4 and capture agent v0.8.0, both active; no live changes made.
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:02:45Z
+
+Release PR #212 merged as 6599d7c2cebb19829f6009e791258ca2f16300a7. Final reviewed head d69be3adbc0637b2461e0937992d70358e14b78b has a clean full model review at https://git.local.sothr.com/terva-sh/lampi/pulls/212#issuecomment-30964; both earlier findings were accepted and fixed (dispositions maintained at comment 30960). Forgejo CI run 2000 passed vet/format/full race/build (9m28s) and both image platforms (1m11s). The merge tree matches the reviewed head exactly. Both mains were synchronized to that merge; annotated v0.9.0 was pushed to both forges. Publication workflows are now running; assets/image identity verification remains outstanding. Synthetic v0.8.0 upgrade/append/fsck/rollback rehearsal passed against the final runtime source; schema 21 and existing derived hashes/counts were preserved at startup and unchanged sync uploaded zero.
