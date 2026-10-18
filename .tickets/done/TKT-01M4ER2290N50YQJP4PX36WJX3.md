@@ -3,7 +3,7 @@ schema: 3
 id: TKT-01M4ER2290N50YQJP4PX36WJX3
 title: "Release v0.9.0: dashboard navigation and lake maintenance"
 type: task
-status: in-progress
+status: done
 status_reason: null
 priority: normal
 due_on: null
@@ -18,17 +18,10 @@ origin: null
 dependencies: []
 blocks_on: none
 references: []
-claim:
-  actor: agent:codex/memory-e2fc465b
-  branch: t3code/explore-lampi-memory-footprint
-  worktree: /home/sothr/.t3/worktrees/lampi/t3code-e2fc465b
-  commit: e2825e9b7aee6806c92e66e663587b01bfbcd284
-  session: null
-  claimed_at: 2026-10-18T04:49:27Z
-  expires_at: null
+claim: null
 archive: null
 created_at: 2026-10-08T21:52:38Z
-updated_at: 2026-10-18T05:02:45Z
+updated_at: 2026-10-18T05:09:31Z
 created_by:
   id: agent:codex/t3code-8afe4a1e
   name: ""
@@ -70,8 +63,8 @@ Before publishing, rehearse the v0.8.0 lake upgrade on isolated synthetic data, 
 
 - [x] The owner selects the release version and authorizes publication.
 - [x] A scratch v0.8.0 upgrade rehearsal and release gates pass on the synchronized main commit.
-- [ ] The tag is published on both forges and archives, checksums, and images verify the selected tag.
-- [ ] Both release bodies describe features, unchanged schema/normalizers, and rollback.
+- [x] The tag is published on both forges and archives, checksums, and images verify the selected tag.
+- [x] Both release bodies describe features, unchanged schema/normalizers, and rollback.
 
 ## Implementation plan
 
@@ -109,3 +102,18 @@ Normalization/API race suites pass after the storage-error fix. Performance-tool
 **agent:codex/memory-e2fc465b** at 2026-10-18T05:02:45Z
 
 Release PR #212 merged as 6599d7c2cebb19829f6009e791258ca2f16300a7. Final reviewed head d69be3adbc0637b2461e0937992d70358e14b78b has a clean full model review at https://git.local.sothr.com/terva-sh/lampi/pulls/212#issuecomment-30964; both earlier findings were accepted and fixed (dispositions maintained at comment 30960). Forgejo CI run 2000 passed vet/format/full race/build (9m28s) and both image platforms (1m11s). The merge tree matches the reviewed head exactly. Both mains were synchronized to that merge; annotated v0.9.0 was pushed to both forges. Publication workflows are now running; assets/image identity verification remains outstanding. Synthetic v0.8.0 upgrade/append/fsck/rollback rehearsal passed against the final runtime source; schema 21 and existing derived hashes/counts were preserved at startup and unchanged sync uploaded zero.
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:09:30Z
+
+Published v0.9.0 successfully from 6599d7c2cebb19829f6009e791258ca2f16300a7. Both release bodies exactly match docs/release-notes-memory.md, including dashboard/search/memory behavior, schema 21/no migration, unchanged event semantics/schema 1/no forced full requeue, and rollback.
+
+GitHub: https://github.com/terva-sh/lampi/releases/tag/v0.9.0; workflow https://github.com/terva-sh/lampi/actions/runs/39099176220 passed archive publication/tag identity, GHCR publication, SBOM/provenance attestation and runtime tag checks on linux/amd64 and linux/arm64.
+Forgejo: https://git.local.sothr.com/terva-sh/lampi/releases/tag/v0.9.0; workflow https://git.local.sothr.com/terva-sh/lampi/actions/runs/2003 passed archive publication/tag identity and both image builds.
+
+Downloaded all five archives from each forge. All ten pass their forge's checksums, include binary/README/LICENSE, and carry clean VCS metadata for the release commit. Both Linux amd64 archive binaries report terva-lampi v0.9.0 (6599d7c2cebb) and pass serve help smoke. GitHub Linux amd64 installed-binary SHA256: bda85b6b5a8344a56273a6727d9da2ea9bbb1754d945027fe5b869d4f0806464 (same on Forgejo).
+
+Verified public GHCR index ghcr.io/terva-sh/lampi:0.9.0 at sha256:bbd449e11b33e7139d4fbf0c5d3a073a9a943ee7fb3d6de326d5407198d60a08. Platform manifests: amd64 sha256:9b4656ea1720c978f0c3e039cfa0b41d9e50d1d6e8cbaae34350e4d4c4a0a2af; arm64 sha256:d789a650d75973afacedc7065af7b4a704d91c98913f7c1a91739bf87a8655e2. Both image runtime checks report v0.9.0 (6599d7c); two attestation manifests present and provenance step passed. No live deployment executed.
+
+## Summary
+
+v0.9.0 is published on GitHub/Forgejo and GHCR from identical main/tag commit 6599d7c. Release PR #212 passed full race/vet/format/build, both image platforms and clean full model review after two accepted fixes. Old-to-new synthetic startup/append/backup/fsck/rollback rehearsal passes. All ten published archives/checksums/source identities and native binary versions verify. GitHub image publish/provenance/SBOM and runtime checks pass for both architectures; public index digest bbd449e11b33e7139d4fbf0c5d3a073a9a943ee7fb3d6de326d5407198d60a08. Both release bodies include memory/dashboard/search features, schema 21/no migration, compatible event semantics/schema and no full requeue, plus rollback. Live installations remain unchanged; update preparation is TKT-01M56NN116DEAN872R5BM126SE — Prepare v0.9.0 workstation and fleet update scripts.

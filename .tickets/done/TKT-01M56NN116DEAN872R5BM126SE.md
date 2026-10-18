@@ -3,7 +3,7 @@ schema: 3
 id: TKT-01M56NN116DEAN872R5BM126SE
 title: Prepare v0.9.0 workstation and fleet update scripts
 type: task
-status: in-progress
+status: done
 status_reason: null
 priority: normal
 due_on: null
@@ -17,17 +17,10 @@ origin: null
 dependencies: []
 blocks_on: none
 references: []
-claim:
-  actor: agent:codex/memory-e2fc465b
-  branch: t3code/explore-lampi-memory-footprint
-  worktree: /home/sothr/.t3/worktrees/lampi/t3code-e2fc465b
-  commit: 9b0d0ea7ec3145b501102bf88fce37e2202a49f3
-  session: null
-  claimed_at: 2026-10-18T04:52:30Z
-  expires_at: null
+claim: null
 archive: null
 created_at: 2026-10-18T04:52:20Z
-updated_at: 2026-10-18T05:08:17Z
+updated_at: 2026-10-18T05:10:43Z
 created_by:
   id: agent:codex/memory-e2fc465b
   name: ""
@@ -43,9 +36,9 @@ The owner asked to prepare update scripts for this machine and the remaining cap
 
 ## Acceptance criteria
 
-- [ ] A checksummed workstation lake update package pins the published release and preserves backup, health/auth/schema/identity checks and rollback.
-- [ ] A version-pinned per-agent update script preserves config/token/state, verifies lake compatibility and the installed release, and documents fleet rollout and rollback.
-- [ ] Scripts pass syntax and isolated rehearsal checks; no live update is executed and the package location and commands are recorded.
+- [x] A checksummed workstation lake update package pins the published release and preserves backup, health/auth/schema/identity checks and rollback.
+- [x] A version-pinned per-agent update script preserves config/token/state, verifies lake compatibility and the installed release, and documents fleet rollout and rollback.
+- [x] Scripts pass syntax and isolated rehearsal checks; no live update is executed and the package location and commands are recorded.
 
 ## Implementation plan
 
@@ -66,3 +59,15 @@ PR #213 (Prepare verified v0.9.0 agent rollout scripts) is linked to this thread
 **agent:codex/memory-e2fc465b** at 2026-10-18T05:08:17Z
 
 Follow-up review of 2158276 confirmed both initial findings resolved and found an asynchronous launchd-startup race in explicit rollback. Added a bounded wait for a running executable after rollback/recovery starts; a new fixture test observes no PID after bootstrap, then the correct process and vnode. Eleven isolated tests pass. Native self-update was also exercised on a scratch copy of the published v0.8.0 binary: it downloaded/checksummed v0.9.0, installed bytes identical to the independently verified GitHub archive, and retained a runnable v0.8.0 .prev. This probe used --no-restart and changed no live service or installed binary. The proven local stopped-lake backup/fsck path passed again on synthetic data (3 entries, 0 bad).
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:10:42Z
+
+Prepared and verified the external workstation package at /home/sothr/.local/state/agent-handoffs/lampi/update-v0.9.0-TdTphbvs, attached to this ticket. README.md gives exact lake-first and capture/fleet commands. update-workstation-lake.sh is the prior successful root-run procedure adapted to the installed fe787a4 dogfood lake and checksum-verified released v0.9.0 binary; its existing service snapshots match current service files. It retains stopped-lake backup/fsck/count/schema/identity/auth/public/icon/capture checks and automatic binary rollback. update-workstation-agent.sh verifies bundle checksums and invokes the reusable updater as the service owner. Bundle SHA256SUMS and both Bash syntax checks pass. The generic Python updater/FLEET.md can be copied to each target using established access; no SSH endpoints/accounts were guessed. No live upgrade or restart was performed.
+
+Final updater source at 89adda1776a2d766656b80d494387d64b19eae58 has a clean full review: https://git.local.sothr.com/terva-sh/lampi/pulls/213#issuecomment-30989. All initial/second-review findings were accepted and fixed; recorded dispositions remain on the open PR. Eleven isolated tests pass. A complete real-binary rehearsal also passes: a real v0.8.0 capture process and v0.9.0 synthetic lake, private systemctl shim, actual status/version/health formats, verified stopped-agent checkpoint, actual checksum-verified native self-update, new real capture startup, fresh successful sync uploaded=0/manifests=0, unchanged config, executable identity, and explicit service/binary rollback to v0.8.0. Evidence is update-e2e.log in release-v090-v6HXDDxd under the agent-scratch/lampi root. Only the service-control shim is fake; no live manager is contacted. macOS remains fixture-tested rather than live-tested.
+
+Script preparation is complete. PR #213 contains the reusable source, tests/runbook and durable release record; full repository CI is running and the PR remains open pending that gate. Script deployment/merging and executing the rollout are distinct from the requested preparation. Live lake remains v0.9.0-dogfood.fe787a4 and live capture remains v0.8.0. After the lake update, run the agent updater's preflight before --apply. Checkpoint rollback commands, external token/environment requirements and the scratch retention limit are documented in both runbooks.
+
+## Summary
+
+Prepared the checksummed workstation lake/agent bundle at /home/sothr/.local/state/agent-handoffs/lampi/update-v0.9.0-TdTphbvs and reusable deploy/updates/update-agent-v0.9.0.py, tests and fleet runbook in PR #213. The package pins published v0.9.0/6599d7c, preserves trust/policies/config/token/state, verifies backups and service/release/sync identity, and provides automatic plus explicit binary rollback. Clean review at 89adda1 follows all accepted fixes. Eleven isolated tests and a full real v0.8.0-to-v0.9.0 agent update/sync/rollback against a synthetic lake pass; root Bash syntax and stopped-lake backup/fsck checks pass. macOS is fixture-tested only. No live update or restart executed. PR #213 remains open pending full repository CI; the reviewable scripts/package are ready for the requested operator rollout preparation.
