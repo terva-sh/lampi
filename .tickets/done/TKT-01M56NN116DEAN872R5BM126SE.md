@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-10-18T04:52:20Z
-updated_at: 2026-10-18T05:10:43Z
+updated_at: 2026-10-18T05:53:45Z
 created_by:
   id: agent:codex/memory-e2fc465b
   name: ""
@@ -67,6 +67,22 @@ Prepared and verified the external workstation package at /home/sothr/.local/sta
 Final updater source at 89adda1776a2d766656b80d494387d64b19eae58 has a clean full review: https://git.local.sothr.com/terva-sh/lampi/pulls/213#issuecomment-30989. All initial/second-review findings were accepted and fixed; recorded dispositions remain on the open PR. Eleven isolated tests pass. A complete real-binary rehearsal also passes: a real v0.8.0 capture process and v0.9.0 synthetic lake, private systemctl shim, actual status/version/health formats, verified stopped-agent checkpoint, actual checksum-verified native self-update, new real capture startup, fresh successful sync uploaded=0/manifests=0, unchanged config, executable identity, and explicit service/binary rollback to v0.8.0. Evidence is update-e2e.log in release-v090-v6HXDDxd under the agent-scratch/lampi root. Only the service-control shim is fake; no live manager is contacted. macOS remains fixture-tested rather than live-tested.
 
 Script preparation is complete. PR #213 contains the reusable source, tests/runbook and durable release record; full repository CI is running and the PR remains open pending that gate. Script deployment/merging and executing the rollout are distinct from the requested preparation. Live lake remains v0.9.0-dogfood.fe787a4 and live capture remains v0.8.0. After the lake update, run the agent updater's preflight before --apply. Checkpoint rollback commands, external token/environment requirements and the scratch retention limit are documented in both runbooks.
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:53:19Z
+
+### Live operator retry diagnosis
+
+The owner ran the prepared workstation lake update. Backup/fsck, schema 21, catalog counts and identity/auth checks passed, but the public HTTPS health check failed with curl connection refused. The script restored the prior dogfood binary. Read-only verification confirms the lake and capture services are active on the prior versions, local health is HTTP 200, and the intended public hostname resolves but port 443 refuses connections. Tailscale serve currently lists an unrelated service only. No live update, proxy/routing change, or credential/config change was performed by this follow-up.
+
+The package incorrectly deferred public availability verification until after installation. Add a mandatory HTTPS preflight before staging/stopping/checkpointing, keep the post-install HTTPS verification, and preserve certificate validation. Do not bypass the proxy check or infer new proxy coordinates; ask the owner which HTTPS route is intended. This avoids another expensive backup/install/rollback while the same external prerequisite is absent.
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:53:45Z
+
+### Corrected operator bundle
+
+Updated the existing operator bundle at /home/sothr/.local/state/agent-handoffs/lampi/update-v0.9.0-TdTphbvs in place. The lake script now requires public HTTPS /healthz HTTP 200 before staging a binary, creating a checkpoint or stopping capture. Connection/TLS errors and unexpected HTTP status fail with explicit diagnostics. Normal TLS validation and the post-install public health/icon checks remain mandatory. No bypass or speculative route change was added. README records the owner's failed attempt and retained checkpoint /var/lib/terva-lampi-pre-v0.9.0-Clpwf4iw. Original scripts/README/checksums were preserved in task scratch before modification.
+
+Validation: Bash syntax and all bundle checksums pass. Real curl probes against an isolated HTTP fixture accept 200 and reject 503. The current unreachable HTTPS hostname is rejected by the same function. Ordering inspection verifies preflight precedes staging/checkpoint/stop, and post-install verification remains present. Scratch evidence: /home/sothr/.cache/agent-scratch/lampi/https-preflight-KqTBabHP/validation.log. Live services were only inspected, not stopped or changed. Waiting for the owner to identify the intended HTTPS route before any retry recommendation; preparation completion does not imply rollout success.
 
 ## Summary
 
