@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-10-18T04:52:20Z
-updated_at: 2026-10-18T05:53:45Z
+updated_at: 2026-10-18T13:46:35Z
 created_by:
   id: agent:codex/memory-e2fc465b
   name: ""
@@ -83,6 +83,16 @@ The package incorrectly deferred public availability verification until after in
 Updated the existing operator bundle at /home/sothr/.local/state/agent-handoffs/lampi/update-v0.9.0-TdTphbvs in place. The lake script now requires public HTTPS /healthz HTTP 200 before staging a binary, creating a checkpoint or stopping capture. Connection/TLS errors and unexpected HTTP status fail with explicit diagnostics. Normal TLS validation and the post-install public health/icon checks remain mandatory. No bypass or speculative route change was added. README records the owner's failed attempt and retained checkpoint /var/lib/terva-lampi-pre-v0.9.0-Clpwf4iw. Original scripts/README/checksums were preserved in task scratch before modification.
 
 Validation: Bash syntax and all bundle checksums pass. Real curl probes against an isolated HTTP fixture accept 200 and reject 503. The current unreachable HTTPS hostname is rejected by the same function. Ordering inspection verifies preflight precedes staging/checkpoint/stop, and post-install verification remains present. Scratch evidence: /home/sothr/.cache/agent-scratch/lampi/https-preflight-KqTBabHP/validation.log. Live services were only inspected, not stopped or changed. Waiting for the owner to identify the intended HTTPS route before any retry recommendation; preparation completion does not imply rollout success.
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T13:46:35Z
+
+### Ledger-backed HTTPS diagnosis
+
+The owner confirmed https://lampi.brokkr.local.sothr.com is the intended URL and requested inspection of the local ledger. The documented ledger at /home/sothr/workspace/ledger identifies the local proxy in TKT-01M2AX0NJKC4D4X5QNSKZXDX1A — Deploy Traefik with Cloudflare ACME. Installed configuration confirms Traefik, with lampi's dynamic router at /home/sothr/.config/traefik/dynamic/lampi.yml forwarding to http://127.0.0.1:8787 through websecure and websecure-ts. Static entrypoints bind LAN 192.168.2.23:443 and tailnet 100.93.117.77:443. The wildcard certificate uses the configured Cloudflare DNS-01 resolver. No credential or ACME state file was read.
+
+The enabled user unit traefik.service is failed after five automatic restarts. Last attempt: 2026-10-17 21:59:50 CDT. Its application log explicitly reports: listen tcp 192.168.2.23:80: bind: cannot assign requested address. Both configured network addresses are present now. This is consistent with a network startup race; the unit's user-manager network-online.target is inactive while the system-manager target is active, so its existing After/Wants do not establish system network readiness. Proposed immediate recovery is systemctl --user reset-failed traefik.service followed by systemctl --user start traefik.service and HTTPS /healthz verification. This inspection did not start services or change configuration. A durable readiness/retry improvement is separate infrastructure work.
+
+Ledger tree contained unrelated untracked .tickets/canvas/ and was left untouched. Its lampi dynamic configuration comment references a ticket not found in that checkout; live configuration and the Traefik deployment ticket establish the routing independently.
 
 ## Summary
 
