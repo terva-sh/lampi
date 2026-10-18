@@ -128,6 +128,18 @@ class Service:
                 raise RuntimeError("Cannot establish the running macOS executable's file identity")
 
 
+    def wait_binary(self, binary, timeout=30):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                self.verify_binary(binary)
+                return
+            except (RuntimeError, OSError):
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.5)
+
+
 def check_lakes(binary):
     status = run([binary, "status"], timeout=120).stdout
     blocks = re.split(r"(?m)^lake: ", status)[1:]
@@ -216,7 +228,7 @@ def main():
                 atomic_binary(before, args.binary)
                 if active:
                     service.start()
-                    service.verify_binary(args.binary)
+                    service.wait_binary(args.binary)
             except BaseException:
                 try:
                     if service.active():
@@ -225,6 +237,7 @@ def main():
                         atomic_binary(rescue / "binary.before", args.binary)
                     if active:
                         service.start()
+                        service.wait_binary(args.binary)
                     print("Rollback failed; prior usable binary/service restored", file=sys.stderr)
                 except BaseException:
                     print(f"Rollback recovery failed; capture may be paused. Recovery copy: {rescue}", file=sys.stderr)
@@ -292,6 +305,7 @@ def main():
                 if update_started:
                     atomic_binary(checkpoint / "binary.before", args.binary)
                 service.start()
+                service.wait_binary(args.binary)
                 print("Previous binary and service restored; checkpoint retained", file=sys.stderr)
             except BaseException:
                 print(f"Automatic rollback failed; capture may be paused. Checkpoint: {checkpoint}", file=sys.stderr)

@@ -27,7 +27,7 @@ claim:
   expires_at: null
 archive: null
 created_at: 2026-10-18T04:52:20Z
-updated_at: 2026-10-18T05:07:01Z
+updated_at: 2026-10-18T05:08:17Z
 created_by:
   id: agent:codex/memory-e2fc465b
   name: ""
@@ -62,3 +62,7 @@ Seven isolated tests cover lake version/health compatibility, preflight, success
 **agent:codex/memory-e2fc465b** at 2026-10-18T05:07:01Z
 
 PR #213 (Prepare verified v0.9.0 agent rollout scripts) is linked to this thread. Initial review of 83587da found explicit rollback could leave capture stopped on install/start failure (high), and macOS path equality did not prove the running executable matched the checkpoint (medium). Added a verified current-binary rescue copy and recovery of the previous usable binary/service for explicit rollback failures. macOS now also compares the running process's lsof text-vnode device/inode against the installed binary; missing/incomplete identity fails closed. Ten isolated tests now pass, adding explicit rollback replacement/start failures and same-path different-inode rejection. macOS vnode parsing is fixture-tested; no live macOS validation is claimed.
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:08:17Z
+
+Follow-up review of 2158276 confirmed both initial findings resolved and found an asynchronous launchd-startup race in explicit rollback. Added a bounded wait for a running executable after rollback/recovery starts; a new fixture test observes no PID after bootstrap, then the correct process and vnode. Eleven isolated tests pass. Native self-update was also exercised on a scratch copy of the published v0.8.0 binary: it downloaded/checksummed v0.9.0, installed bytes identical to the independently verified GitHub archive, and retained a runnable v0.8.0 .prev. This probe used --no-restart and changed no live service or installed binary. The proven local stopped-lake backup/fsck path passed again on synthetic data (3 entries, 0 bad).

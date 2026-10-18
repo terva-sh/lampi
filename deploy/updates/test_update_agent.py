@@ -103,6 +103,18 @@ class UpdateTest(unittest.TestCase):
                     else:
                         service.verify_binary(binary)
 
+    def test_macos_waits_for_pid_after_bootstrap(self):
+        ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="updater-startup-", dir=ROOT) as temp:
+            binary = Path(temp) / "binary"
+            binary.write_text("synthetic executable")
+            st = binary.stat()
+            service = update.Service("launchd", Path("unused"))
+            results = ["state = waiting\n", "pid = 123\n", str(binary), f"p123\nftxt\nD0x{st.st_dev:x}\ni{st.st_ino}\n"]
+            with patch.object(update, "run", side_effect=[subprocess.CompletedProcess([], 0, text, "") for text in results]), patch.object(update.time, "sleep") as sleep:
+                service.wait_binary(binary)
+                sleep.assert_called_once()
+
     def exercise(self, failure=None, apply=True):
         ROOT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="updater-test-", dir=ROOT) as temp:
