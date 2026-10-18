@@ -107,6 +107,25 @@ class Service:
             executable = run(["ps", "-ww", "-p", match[1], "-o", "comm="]).stdout.strip()
             if Path(executable).resolve() != binary.resolve():
                 raise RuntimeError("The running launchd executable differs from --binary")
+            # lsof reports the executable's open vnode, including an unlinked
+            # old image after an atomic pathname replacement. A path alone
+            # cannot distinguish it from the new on-disk binary.
+            fields = run(["lsof", "-a", "-p", match[1], "-d", "txt", "-F", "fDi"]).stdout
+            images = []
+            image = {}
+            for field in fields.splitlines():
+                if field.startswith("f"):
+                    if image:
+                        images.append(image)
+                    image = {}
+                elif field[:1] in ("D", "i"):
+                    image[field[0]] = field[1:]
+            if image:
+                images.append(image)
+            installed = binary.stat()
+            if not any(int(item.get("D", "-1"), 16) == installed.st_dev and
+                       int(item.get("i", "-1")) == installed.st_ino for item in images):
+                raise RuntimeError("Cannot establish the running macOS executable's file identity")
 
 
 def check_lakes(binary):
@@ -185,11 +204,31 @@ def main():
             raise RuntimeError("Rollback binary/path differs from the verified checkpoint")
         print(f"Rollback preflight: {version}; checkpoint {args.rollback}")
         if args.apply:
-            if active:
-                service.stop()
-            atomic_binary(before, args.binary)
-            if active:
-                service.start()
+            os.umask(0o077)
+            scratch = Path.home() / ".cache/agent-scratch/lampi"
+            scratch.mkdir(parents=True, exist_ok=True)
+            rescue = Path(tempfile.mkdtemp(prefix="agent-rollback-rescue-", dir=scratch))
+            copied(args.binary, rescue / "binary.before")
+            print(f"Rollback recovery copy: {rescue}")
+            try:
+                if active:
+                    service.stop()
+                atomic_binary(before, args.binary)
+                if active:
+                    service.start()
+                    service.verify_binary(args.binary)
+            except BaseException:
+                try:
+                    if service.active():
+                        service.stop()
+                    if digest(args.binary) != digest(rescue / "binary.before"):
+                        atomic_binary(rescue / "binary.before", args.binary)
+                    if active:
+                        service.start()
+                    print("Rollback failed; prior usable binary/service restored", file=sys.stderr)
+                except BaseException:
+                    print(f"Rollback recovery failed; capture may be paused. Recovery copy: {rescue}", file=sys.stderr)
+                raise
             print("Previous binary restored; configuration and watermarks preserved")
         return
     lakes = check_lakes(args.binary)

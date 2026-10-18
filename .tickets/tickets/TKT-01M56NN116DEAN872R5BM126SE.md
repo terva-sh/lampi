@@ -27,7 +27,7 @@ claim:
   expires_at: null
 archive: null
 created_at: 2026-10-18T04:52:20Z
-updated_at: 2026-10-18T05:05:19Z
+updated_at: 2026-10-18T05:07:01Z
 created_by:
   id: agent:codex/memory-e2fc465b
   name: ""
@@ -58,3 +58,7 @@ After publication, download and verify all release archives. Adapt the establish
 Prepared reusable deploy/updates/update-agent-v0.9.0.py and fleet runbook. It targets exact released commit 6599d7c2cebb, checks every lake for healthy stable >=v0.9.0, verifies the running executable, requires explicit --apply, pauses capture, verifies private config/token/state/binary copies, invokes checksum-verifying native self-update without restart, resumes and waits for every lake's successful fresh sync, verifies the running executable again, and restores the old binary on install/restart/sync failure. Explicit rollback preserves current watermarks. Symlink backup sources fail closed. Linux user systemd and macOS launchd use documented service names; other/custom layouts need their own procedure. Shell/service environment must match, including external token paths. No current SSH endpoint/account inventory exists in the deployment docs, so use the per-machine script with established access rather than guessing remote coordinates.
 
 Seven isolated tests cover lake version/health compatibility, preflight, successful preservation, partially successful install rollback, sync-failure rollback, symlink refusal and explicit rollback without reverting watermarks. The workstation root wrapper will adapt the existing verified deployment script after release archive verification; no live rollout has run.
+
+**agent:codex/memory-e2fc465b** at 2026-10-18T05:07:01Z
+
+PR #213 (Prepare verified v0.9.0 agent rollout scripts) is linked to this thread. Initial review of 83587da found explicit rollback could leave capture stopped on install/start failure (high), and macOS path equality did not prove the running executable matched the checkpoint (medium). Added a verified current-binary rescue copy and recovery of the previous usable binary/service for explicit rollback failures. macOS now also compares the running process's lsof text-vnode device/inode against the installed binary; missing/incomplete identity fails closed. Ten isolated tests now pass, adding explicit rollback replacement/start failures and same-path different-inode rejection. macOS vnode parsing is fixture-tested; no live macOS validation is claimed.

@@ -42,7 +42,7 @@ class UpdateTest(unittest.TestCase):
                 update.copied(source, root / "backup")
             self.assertFalse((root / "backup").exists())
 
-    def test_explicit_rollback_preserves_current_watermarks(self):
+    def exercise_explicit_rollback(self, failure=None):
         ROOT.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="updater-rollback-", dir=ROOT) as temp:
             home = Path(temp)
@@ -62,12 +62,46 @@ class UpdateTest(unittest.TestCase):
             service = unittest.mock.Mock()
             service.active.return_value = True
             argv = ["update", "--binary", str(binary), "--rollback", str(checkpoint), "--apply"]
-            with patch.object(update.Path, "home", return_value=home), patch.dict(os.environ, {}, clear=True), patch.object(update.os, "geteuid", return_value=1000), patch.object(update, "Service", return_value=service), patch.object(update, "run", return_value=subprocess.CompletedProcess([], 0, "terva-lampi v0.9.0", "")), patch("sys.argv", argv):
-                update.main()
-            self.assertEqual(binary.read_text(), "old binary")
+            if failure == "start":
+                service.start.side_effect = [RuntimeError("start failed"), None]
+            replace = update.atomic_binary
+            if failure == "install":
+                replace = unittest.mock.Mock(side_effect=RuntimeError("full binary filesystem"))
+            with patch.object(update.Path, "home", return_value=home), patch.dict(os.environ, {}, clear=True), patch.object(update.os, "geteuid", return_value=1000), patch.object(update, "Service", return_value=service), patch.object(update, "run", return_value=subprocess.CompletedProcess([], 0, "terva-lampi v0.9.0", "")), patch.object(update, "atomic_binary", side_effect=replace), patch("sys.argv", argv):
+                if failure:
+                    with self.assertRaises(RuntimeError):
+                        update.main()
+                else:
+                    update.main()
+            self.assertEqual(binary.read_text(), "new binary" if failure else "old binary")
             self.assertEqual((state / "watermark").read_text(), "newest state")
-            service.stop.assert_called_once()
-            service.start.assert_called_once()
+            service.stop.assert_called()
+            service.start.assert_called()
+
+    def test_explicit_rollback_preserves_current_watermarks(self):
+        self.exercise_explicit_rollback()
+
+    def test_explicit_rollback_install_failure_resumes_service(self):
+        self.exercise_explicit_rollback(failure="install")
+
+    def test_explicit_rollback_start_failure_restores_prior_binary(self):
+        self.exercise_explicit_rollback(failure="start")
+
+    def test_macos_checks_executable_inode(self):
+        ROOT.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(prefix="updater-macos-", dir=ROOT) as temp:
+            binary = Path(temp) / "binary"
+            binary.write_text("synthetic executable")
+            st = binary.stat()
+            service = update.Service("launchd", Path("unused"))
+            for offset in (0, 1):
+                results = [f"pid = 123\n", str(binary), f"p123\nftxt\nD0x{st.st_dev:x}\ni{st.st_ino + offset}\n"]
+                with patch.object(update, "run", side_effect=[subprocess.CompletedProcess([], 0, text, "") for text in results]):
+                    if offset:
+                        with self.assertRaises(RuntimeError):
+                            service.verify_binary(binary)
+                    else:
+                        service.verify_binary(binary)
 
     def exercise(self, failure=None, apply=True):
         ROOT.mkdir(parents=True, exist_ok=True)

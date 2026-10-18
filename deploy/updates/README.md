@@ -15,7 +15,7 @@ It leaves the capture-agent binary for the separate step below.
 ## Each capture agent
 
 Requirements: Python 3.8+, an existing Linux systemd **user** unit or macOS
-launchd agent matching the examples in [deploy](../README.md), and an installed
+launchd agent (with `lsof` available) matching the examples in [deploy](../README.md), and an installed
 `terva-lampi` supporting `status` and `self-update` (v0.8.0 does). Windows and
 custom service managers need their own rollout procedure.
 
@@ -92,8 +92,9 @@ python3 deploy/updates/update-agent-v0.9.0.py --rollback /absolute/checkpoint --
 ```
 
 This checks the saved binary hash and destination, pauses capture if active,
-restores only the old binary atomically and returns capture to its prior active
-state. It preserves current config and watermarks. Check the running version and
+keeps a verified recovery copy of the current binary, restores the old binary
+atomically and returns capture to its prior active state. If replacement or
+restart fails, it attempts to recover the current binary and service. It preserves current config and watermarks. Check the running version and
 next sync. If the checkpoint has expired, the built-in updater also keeps
 `terva-lampi.prev` beside the installed binary; restore that binary with the
 service stopped. Scratch checkpoints are swept after a week idle, so complete
