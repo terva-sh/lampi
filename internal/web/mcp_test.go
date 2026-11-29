@@ -304,7 +304,8 @@ func TestMCPReadsWithinTheTokenScope(t *testing.T) {
 
 	text, isError := callTool(t, h, onlyA, "search", map[string]any{"q": "git push"})
 	var page recall.SearchPage
-	if isError || json.Unmarshal([]byte(text), &page) != nil || len(page.Items) != 2 || page.Coverage != (recall.Coverage{}) {
+	if isError || json.Unmarshal([]byte(text), &page) != nil || len(page.Items) != 2 || page.Coverage.Ready != 1 || page.Coverage.Indexed != 1 {
+		// Coverage counts the one session the token reads, not the lake.
 		t.Errorf("session-scoped search: %s", text)
 	}
 	for _, hit := range page.Items {
@@ -428,7 +429,14 @@ func TestMCPReadsWithinABayScopedToken(t *testing.T) {
 	} {
 		text, isError := callTool(t, h, c2.token, "search", map[string]any{"q": "git push"})
 		var page recall.SearchPage
-		if isError || json.Unmarshal([]byte(text), &page) != nil || page.Coverage != (recall.Coverage{}) {
+		readable := 0
+		for _, want := range c2.want {
+			if want {
+				readable++
+			}
+		}
+		// Coverage counts only the sessions the token reads, never b.
+		if isError || json.Unmarshal([]byte(text), &page) != nil || page.Coverage.Ready != readable || page.Coverage.Indexed != readable {
 			t.Fatalf("%s: search %s", name, text)
 		}
 		hits := map[string]bool{}

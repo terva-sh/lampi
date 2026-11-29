@@ -56,12 +56,33 @@ type SearchRequest struct {
 	RawType   string
 	Limit     int
 	Cursor    string
-	// Scope drops hits in sessions the caller does not read. The zero
-	// Scope reads nothing. A page can then hold fewer hits than Limit,
-	// as it already can when a hit's generation is stale.
+	// Scope drops hits in sessions the caller does not read, before the
+	// page limit, so a page is not emptied by newer hits elsewhere. The
+	// zero Scope reads nothing. A page can still hold fewer hits than
+	// Limit when a hit's generation is stale or its session leaves the
+	// scope during the read.
 	Scope catalog.Scope
 	// ids bounds a numbered browser page to current, readable hits.
 	ids []int64
+	// scopeUIDs is Scope resolved to session uids as a JSON array, or
+	// empty for a scope that reads every bay. The index holds no bays,
+	// so narrow fills it from the catalog.
+	scopeUIDs string
+	// scopeList is the same uids, for coverage.
+	scopeList []string
+}
+
+// narrow resolves req.Scope to the sessions it reads, for searchSQL.
+func (x *Index) narrow(ctx context.Context, req *SearchRequest) error {
+	_, args, uids, err := x.scopeFilter(ctx, req.Scope)
+	if err != nil {
+		return err
+	}
+	req.scopeList = uids
+	if len(args) == 1 {
+		req.scopeUIDs = args[0].(string)
+	}
+	return nil
 }
 
 // EventTypes and Actors are the values the event filters accept: the
@@ -163,15 +184,28 @@ func ftsLiteral(q string) string {
 // ready at that generation are dropped at read time, so a result never
 // points at content that is stale, failed or purged.
 func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, error) {
-	page := SearchPage{Items: []Hit{}, AsOf: time.Now().UTC().Format(time.RFC3339Nano), Coverage: x.Coverage()}
-	// Coverage counts sessions across the whole lake, so only a caller
-	// that reads every bay is told it.
-	if !req.Scope.All() {
-		page.Coverage = Coverage{}
+	page := SearchPage{Items: []Hit{}, AsOf: time.Now().UTC().Format(time.RFC3339Nano)}
+	// Whole-lake coverage goes only to a caller that reads every bay.
+	if req.Scope.All() {
+		page.Coverage = x.Coverage()
 	}
 	before, err := req.validate(x.reader)
 	if err != nil {
 		return page, err
+	}
+	// A numbered page's ids were already narrowed to the scope, and its
+	// caller shows coverage only to a caller that reads every bay.
+	if req.ids == nil && !req.Scope.All() {
+		if err := x.narrow(ctx, &req); err != nil {
+			return page, err
+		}
+		// Any other caller is told coverage of its own sessions, so it
+		// can tell an unindexed scope from one without matches.
+		cov, err := x.scopeCoverage(ctx, req.scopeList)
+		if err != nil {
+			return page, err
+		}
+		page.Coverage = cov
 	}
 	fp := req.fingerprint()
 	q, args := searchSQL(req, before)
@@ -306,6 +340,13 @@ func searchSQL(req SearchRequest, before int64) (string, []any) {
 			}
 			where = append(where, "d.id IN ("+strings.Join(ids, ",")+")")
 		}
+	}
+	if req.scopeUIDs != "" {
+		// The unary plus keeps the scope a filter: as an index choice it
+		// would sort every event in the scope instead of walking newest
+		// first and stopping at the limit.
+		where = append(where, "+d.session_uid IN (SELECT value FROM json_each(?))")
+		args = append(args, req.scopeUIDs)
 	}
 	if req.Query != "" {
 		where = append(where, "fts MATCH ?")
