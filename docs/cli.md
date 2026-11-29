@@ -156,7 +156,7 @@ least one filter is required.
 
 | Flag | Meaning |
 |------|---------|
-| `--token-file FILE` | The read token. Without it, the file that `LAMPI_READ_TOKEN_FILE` names. There is no default path. |
+| `--token-file FILE` | The read token. Without it, the file that `LAMPI_READ_TOKEN_FILE` names. There is no default path. Outside Windows the file must be mode 0600 or tighter, and a file that group or others can reach is refused. |
 | `--server URL` | The lake. Without it, the server of the `config.json` lake that `--lake NAME` names, or of the only lake that `config.json` lists. |
 | `--out FILE` | Write here, mode 0600, and only when the stream is complete. The default is stdout. |
 
@@ -218,7 +218,7 @@ Its tools are `search`, `read_events`, `copy_excerpt`, `tool_stats`,
 
 | Flag | Meaning |
 |------|---------|
-| `--token-file FILE` | The read token. Without it, the file that `LAMPI_READ_TOKEN_FILE` names. There is no default path. |
+| `--token-file FILE` | The read token. Without it, the file that `LAMPI_READ_TOKEN_FILE` names. There is no default path. Outside Windows the file must be mode 0600 or tighter, and a file that group or others can reach is refused. |
 | `--server URL` | The lake. Without it, the server of the `config.json` lake that `--lake NAME` names, or of the only lake that `config.json` lists. |
 
 stdout carries only protocol messages, so errors and a start line go to

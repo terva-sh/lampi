@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -50,8 +51,9 @@ one filter is required; --fields alone selects everything.
 
 The read token is one an admin minted on the lake's Read tokens page
 with the events:read permission. It is read from --token-file, or from
-the file LAMPI_READ_TOKEN_FILE names. There is no default path. Keep
-the file mode 0600. The token is never printed.
+the file LAMPI_READ_TOKEN_FILE names. There is no default path. The
+file must be mode 0600 or tighter: a file that group or others can
+reach is refused. The token is never printed.
 
 --bays ID,NAME focuses on any selected bay (at most 20 IDs, names or aliases),
 intersected with token scope and other filters. Shared sessions count once.
@@ -222,12 +224,33 @@ func queryServer(env Env, name string) (string, error) {
 	}
 }
 
+// readTokenFileMax caps a read token file. A token is 48 bytes.
+const readTokenFileMax = 4096
+
 // readReadToken reads a read token from path. Its value never appears
-// in an error.
+// in an error. Outside Windows it refuses a file that group or others
+// can read or write, as webconfig does for the OIDC client secret: the
+// token reads every session in its scope.
 func readReadToken(path string) (string, error) {
-	b, err := os.ReadFile(path)
+	f, err := os.Open(path)
 	if err != nil {
 		return "", fmt.Errorf("read token: %w", err)
+	}
+	defer f.Close()
+	// Stat the open file, so the mode checked is the mode of the bytes read.
+	st, err := f.Stat()
+	if err != nil {
+		return "", fmt.Errorf("read token: %w", err)
+	}
+	if perm := st.Mode().Perm(); runtime.GOOS != "windows" && perm&0o077 != 0 {
+		return "", fmt.Errorf("read token: %s has mode %04o, so other users can reach it; run chmod 600 %s", path, perm, path)
+	}
+	b, err := io.ReadAll(io.LimitReader(f, readTokenFileMax+1))
+	if err != nil {
+		return "", fmt.Errorf("read token: %w", err)
+	}
+	if len(b) > readTokenFileMax {
+		return "", fmt.Errorf("read token: %s is larger than %d bytes", path, readTokenFileMax)
 	}
 	token := strings.TrimSpace(string(b))
 	if !strings.HasPrefix(token, web.ReadTokenPrefix) || strings.ContainsAny(token, " \t\r\n") {

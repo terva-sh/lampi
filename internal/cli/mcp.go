@@ -29,16 +29,17 @@ or Codex. Each message the agent sends goes to the lake's MCP endpoint
 on stdout. The agent's MCP configuration names the token file, so the
 token is never in it.
 
-The tools are the lake's: select_sessions, preview_bay_migration,
-preview_bay_rule, list_bays, list_projects, list_sessions,
-get_session, search, read_events, copy_excerpt, tool_stats,
-diagnose_session and diagnose_lake. They read the sessions the token's
-scope holds, on every machine that uploaded to the lake.
+The tools are the lake's: recommend_bays, select_sessions,
+preview_bay_migration, preview_bay_rule, list_bays, list_projects,
+list_sessions, get_session, search, read_events, copy_excerpt,
+tool_stats, diagnose_session and diagnose_lake. They read the sessions
+the token's scope holds, on every machine that uploaded to the lake.
 
 The read token is one an admin minted on the lake's Read tokens page
 with the events:read permission. It is read from --token-file, or from
-the file LAMPI_READ_TOKEN_FILE names. There is no default path. Keep
-the file mode 0600. The token is never printed.
+the file LAMPI_READ_TOKEN_FILE names. There is no default path. The
+file must be mode 0600 or tighter: a file that group or others can
+reach is refused. The token is never printed.
 
 The lake is --server, or the server of the config.json lake --lake
 names, or the only lake config.json lists.
