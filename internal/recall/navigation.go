@@ -92,6 +92,8 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 }
 
 // EventNavigation finds actual page boundaries, including the byte limit.
+// It splits at PageBytes, so it matches pages read with the default
+// budget only; the browser transcript, its one caller, takes no other.
 // Cached boundaries hold no content and are tied to the opened snapshot.
 func (r *Reader) EventNavigation(ctx context.Context, scope catalog.Scope, page EventPage, limit int) (catalog.PageNavigation, error) {
 	if err := r.inScope(ctx, scope, page.SessionUID); err != nil {

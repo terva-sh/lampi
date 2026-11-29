@@ -433,7 +433,7 @@ read in the token's scope:
 | Tool | Browser route | Arguments |
 |---|---|---|
 | `search` | [`GET /api/web/v1/search`](#search) | The route's parameters: `q`, `harness`, `project`, `unlinked`, `since`, `until`, `event_type`, `actor`, `tool`, `tool_error`, `raw_type`, `limit`, `cursor`. |
-| `read_events` | [`GET /api/web/v1/sessions/{uid}/events`](#transcript-events) | `session_uid`, then the route's `from`, `limit`, `cursor`, `gen`. |
+| `read_events` | [`GET /api/web/v1/sessions/{uid}/events`](#transcript-events) | `session_uid`, then the route's `from`, `limit`, `max_bytes`, `cursor`, `gen`. Here `limit` defaults to 20 and `max_bytes` to 32 KiB, not the route's 100 and 1 MiB. |
 | `copy_excerpt` | [`GET /api/web/v1/sessions/{uid}/excerpt`](#excerpts) | `session_uid`, then the route's `from`, `count`, `gen`. |
 | `tool_stats` | [`GET /api/web/v1/tools`](#tool-usage) | The route's parameters: `harness`, `project`, `unlinked`, `model`, `tool`, `origin`, `origin_name`, `since`, `until`, `all`, `group_by`, `split`, `bucket`, `largest`, `context`. |
 | `diagnose_session` | [`GET /api/web/v1/sessions/{uid}/diagnosis`](#session-diagnosis) | `session_uid` only. |
@@ -568,13 +568,18 @@ Parameters, each at most once:
 |---|---|
 | `from` | First event position, counted from 0. Default 0. A position past the end returns an empty final page. |
 | `limit` | Events per page, 1–200, default 100. |
+| `max_bytes` | Most bytes of encoded items in a page, 1024–1048576, default 1048576. |
 | `cursor` | Continues from `next_cursor`. `from` is ignored when it is set. |
 | `gen` | Pins the read to one generation. Generation 0 is valid. |
 
 A page is `{session_uid, generation, head_sha256, from, items, next_cursor,
-prev_from, end, as_of}`. `prev_from` is the `from` of the previous page, or null
-on the first page. `end` is true when the page reaches the last event; then
-`next_cursor` is empty.
+prev_from, end, byte_limit_reached, as_of}`. `prev_from` is `limit` events
+before `from`, or null on the first page. A page that `max_bytes` cut short
+holds fewer events, so a page read from `prev_from` can stop before this
+one's `from`, and its `next_cursor` continues to it. `end` is true when the
+page reaches the last event; then `next_cursor` is empty.
+`byte_limit_reached` is true when `max_bytes` ended the page before `limit`
+or the last event.
 
 Each item is `{position, link, content_bytes, content_truncated, extra_omitted,
 opaque_content, oversized, unreadable, event}`. `event` is the normalized event
@@ -589,8 +594,11 @@ opaque_content, oversized, unreadable, event}`. `event` is the normalized event
 
 A line longer than 16 MiB is `oversized` with a null event. A line that is not
 JSON is `unreadable`. Both keep their position. A page stops at the limit or
-once its items reach 1 MiB, whichever comes first, and always holds at least one
-event. `link` is the viewer URL of that event in that generation.
+before its items would pass `max_bytes`, whichever comes first, and always
+holds at least one event. When that first event alone is over `max_bytes`,
+its `content_text` is cut until it fits, and then its `extra` is dropped if
+it still does not, each flagged as above. `link` is the viewer URL of that
+event in that generation.
 
 Every page holds one generation. The reader reads the publication state, opens
 the file, and reads the state again. A worker bumps the generation before it
