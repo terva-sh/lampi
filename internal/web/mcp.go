@@ -319,6 +319,12 @@ func (s *Server) mcpCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 		}
 		v, err = page, err2
 	case "read_events":
+		if !q.Has("max_bytes") {
+			q.Set("max_bytes", strconv.Itoa(mcpEventBytes))
+		}
+		if !q.Has("limit") {
+			q.Set("limit", strconv.Itoa(mcpEventLimit))
+		}
 		page, err2 := s.eventPage(ctx, scope, uid, q)
 		for i := range page.Items {
 			page.Items[i].Link = s.origin + page.Items[i].Link
@@ -349,6 +355,17 @@ func (s *Server) mcpCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	}
 	return &mcp.CallToolResult{Content: []mcp.Content{&mcp.TextContent{Text: string(text)}}}, nil
 }
+
+// mcpEventBytes and mcpEventLimit are read_events' page budget and
+// limit when the agent names none. The budget bounds the page's items;
+// the result adds the page envelope and the lake's origin before each
+// link, a few hundred bytes at the default limit. Together they stay
+// under the 50 KiB that agent hosts such as terva put in context before
+// they spill a result to a file.
+const (
+	mcpEventBytes = 32 << 10
+	mcpEventLimit = 20
+)
 
 // sessionTool says whether a tool reads one session, named by its
 // session_uid argument.
@@ -530,12 +547,14 @@ var mcpTools = []*mcp.Tool{
 		Name:  "read_events",
 		Title: "Read a session's events",
 		Description: "Read consecutive events of one session in transcript order, for example from a few positions before a search hit. " +
-			"Each event carries its position and a link. Text over 32 KiB in one event is cut and marked. A page stops at limit or about 1 MiB, " +
-			"so ask for 20 to 40 events at a time. Continue with next_cursor; end is true at the last event.",
+			"Each event carries its position and a link. Text over 32 KiB in one event is cut and marked. A page stops at limit or at max_bytes, " +
+			"32 KiB unless you ask for more, and then byte_limit_reached is true; one event over the budget has its text cut to fit. " +
+			"Follow next_cursor rather than raising limit or max_bytes; end is true at the last event.",
 		InputSchema: object([]string{"session_uid"}, map[string]any{
 			"session_uid": prop("string", "The session, as a hit's session_uid."),
 			"from":        intProp("First position, counted from zero. Ignored with cursor.", 0, 0),
-			"limit":       intProp("Events per page. The default is 100.", 1, recall.MaxLimit),
+			"limit":       intProp("Events per page. The default is 20.", 1, recall.MaxLimit),
+			"max_bytes":   intProp("Most bytes of encoded events in one page. The default is 32768. A page always holds at least one event.", recall.EventMinBytes, recall.PageBytes),
 			"cursor":      prop("string", "next_cursor from the previous page of this session."),
 			"gen":         intProp("Read only this generation, as a hit's generation. If the session was normalized again since, the call fails with generation_changed.", 0, 0),
 		}),

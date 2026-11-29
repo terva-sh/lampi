@@ -35,8 +35,11 @@ import (
 const (
 	DefaultLimit = 100
 	MaxLimit     = 200
-	// PageBytes caps the encoded items of one page.
+	// PageBytes caps the encoded items of one page, and is the most a
+	// request's MaxBytes may ask for.
 	PageBytes = 1 << 20
+	// EventMinBytes is the smallest MaxBytes a request may ask for.
+	EventMinBytes = 1 << 10
 	// ContentPreview is how much content_text one event carries in a
 	// page. Longer text is cut at a rune boundary and marked.
 	ContentPreview = 32 << 10
@@ -88,12 +91,16 @@ func NewReader(cat *catalog.Catalog, normalized string) *Reader {
 // EventRequest selects one page. From is the first position, counted
 // from zero, and is ignored when Cursor is set. Pinned asks for
 // generation Gen only; zero is a real generation.
+// MaxBytes caps the encoded items of the page, from EventMinBytes to
+// PageBytes, or PageBytes when zero. A page still holds at least one
+// event, so a single large one can pass it.
 type EventRequest struct {
-	From   int64
-	Limit  int
-	Cursor string
-	Gen    int64
-	Pinned bool
+	From     int64
+	Limit    int
+	MaxBytes int
+	Cursor   string
+	Gen      int64
+	Pinned   bool
 }
 
 // EventPage is a run of consecutive events from one generation.
@@ -106,7 +113,10 @@ type EventPage struct {
 	NextCursor string      `json:"next_cursor"`
 	PrevFrom   *int64      `json:"prev_from"`
 	End        bool        `json:"end"`
-	AsOf       string      `json:"as_of"`
+	// ByteLimitReached says the byte budget ended the page before the
+	// limit or the last event; next_cursor continues it.
+	ByteLimitReached bool   `json:"byte_limit_reached"`
+	AsOf             string `json:"as_of"`
 }
 
 // EventItem is one event with its address and what was left out of it.
@@ -304,7 +314,10 @@ func (r *Reader) Events(ctx context.Context, scope catalog.Scope, uid string, re
 	if req.Limit == 0 {
 		req.Limit = DefaultLimit
 	}
-	if req.Limit < 1 || req.Limit > MaxLimit || req.From < 0 || req.Gen < 0 {
+	if req.MaxBytes == 0 {
+		req.MaxBytes = PageBytes
+	}
+	if req.Limit < 1 || req.Limit > MaxLimit || req.From < 0 || req.Gen < 0 || req.MaxBytes < EventMinBytes || req.MaxBytes > PageBytes {
 		return EventPage{}, ErrInvalid
 	}
 	var cur cursor
@@ -340,6 +353,9 @@ func (r *Reader) Events(ctx context.Context, scope catalog.Scope, uid string, re
 	}
 	page := EventPage{SessionUID: uid, Generation: snap.pub.Gen, Head: snap.pub.Head, From: pos, Items: []EventItem{}, AsOf: time.Now().UTC().Format(time.RFC3339Nano)}
 	if pos > 0 {
+		// Limit events back. A page the byte budget cut short holds
+		// fewer, so a page read from here can stop before pos; its
+		// next_cursor continues to it.
 		prev := max(0, pos-int64(req.Limit))
 		page.PrevFrom = &prev
 	}
@@ -358,7 +374,13 @@ func (r *Reader) Events(ctx context.Context, scope catalog.Scope, uid string, re
 		}
 		item := decodeItem(uid, snap.pub.Gen, pos, line)
 		b, _ := json.Marshal(item)
-		if used+len(b) > PageBytes && len(page.Items) > 0 {
+		if len(b) > req.MaxBytes && len(page.Items) == 0 {
+			// The first event is always shown, so cut it to the budget
+			// rather than let one event carry the page past it.
+			item, b = fitItem(item, req.MaxBytes)
+		}
+		if used+len(b) > req.MaxBytes && len(page.Items) > 0 {
+			page.ByteLimitReached = true
 			break
 		}
 		used += len(b)
@@ -372,8 +394,10 @@ func (r *Reader) Events(ctx context.Context, scope catalog.Scope, uid string, re
 			break
 		}
 	}
-	if !page.End {
+	if !page.End && !page.ByteLimitReached {
 		// Peek so a page that ends exactly at the last event says so.
+		// Not after the budget stopped it: the event that did not fit
+		// is already read, so the reader can be at EOF with one left.
 		if _, err := br.Peek(1); err == io.EOF {
 			page.End = true
 		}
@@ -382,6 +406,55 @@ func (r *Reader) Events(ctx context.Context, scope catalog.Scope, uid string, re
 		page.NextCursor = r.sign(cursor{Scope: scope.Fingerprint(), V: 1, UID: uid, Gen: snap.pub.Gen, Head: snap.pub.Head, Size: snap.size, MTime: snap.mtime, Pos: pos, Off: off})
 	}
 	return page, nil
+}
+
+// fitItem cuts item's content_text until its encoding fits in budget,
+// dropping its extra as well when the text alone cannot make room, and
+// returns it with that encoding. Escaping can make text several times
+// its length in JSON, so the cut is found by encoding, not by counting
+// bytes. An item that still does not fit, such as one with a very long
+// tool name, is returned as small as it gets.
+func fitItem(item EventItem, budget int) (EventItem, []byte) {
+	enc := func() []byte { b, _ := json.Marshal(item); return b }
+	b := enc()
+	if item.Event == nil || len(b) <= budget {
+		return item, b
+	}
+	full := ""
+	if item.Event.ContentText != nil {
+		full = *item.Event.ContentText
+	}
+	// cut keeps the longest prefix of full that fits, by binary search
+	// over its length, and reports whether the item now fits.
+	cut := func() bool {
+		if item.Event.ContentText == nil {
+			b = enc()
+			return len(b) <= budget
+		}
+		lo, hi := 0, len(full)
+		for lo < hi {
+			mid := (lo + hi + 1) / 2
+			text := truncate(full, mid)
+			item.Event.ContentText = &text
+			if len(enc()) <= budget {
+				lo = mid
+			} else {
+				hi = mid - 1
+			}
+		}
+		text := truncate(full, lo)
+		item.Event.ContentText = &text
+		item.Truncated = item.Truncated || len(text) < len(full)
+		b = enc()
+		return len(b) <= budget
+	}
+	if cut() || item.Event.Extra == nil {
+		return item, b
+	}
+	item.Event.Extra = nil
+	item.ExtraOmitted = true
+	cut()
+	return item, b
 }
 
 // decodeItem turns one JSONL line into a bounded item. A nil line is

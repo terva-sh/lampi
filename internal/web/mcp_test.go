@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -841,5 +842,62 @@ func TestMCPServesTheSDKClient(t *testing.T) {
 		if err := cs.Close(); err != nil {
 			t.Errorf("%s: close: %v", version, err)
 		}
+	}
+}
+
+// read_events keeps a page small enough for an agent's context unless
+// the agent asks for more; the web route keeps its 1 MiB default
+// (TKT-01M8M9VMRFCHGG2PTB9T8W8Z8B).
+func TestMCPReadEventsDefaultsToAContextSizedPage(t *testing.T) {
+	lake, idp, h, _, _ := mcpLake(t)
+	a := seedHarness(t, lake, "codex", "sid-a")
+	publishEvents(t, lake, a, 100, func(i int) string { return fmt.Sprint(i, " ", strings.Repeat("x", 4000)) })
+	admin := signInAs(t, idp, h, "owners")
+	token, _ := mintReadTokenWith(t, h, admin, "agent", "", catalog.PermEventsRead)
+
+	read := func(args map[string]any) (recall.EventPage, int) {
+		t.Helper()
+		text, isError := callTool(t, h, token, "read_events", args)
+		var p recall.EventPage
+		if isError || json.Unmarshal([]byte(text), &p) != nil {
+			t.Fatalf("read_events %v: %s", args, text)
+		}
+		return p, len(text)
+	}
+	p, size := read(map[string]any{"session_uid": a, "limit": 200})
+	if size > 40<<10 || !p.ByteLimitReached || p.NextCursor == "" || len(p.Items) < 2 {
+		t.Fatalf("default page: %d bytes, %d events, flag %v", size, len(p.Items), p.ByteLimitReached)
+	}
+	if dflt, size := read(map[string]any{"session_uid": a}); len(dflt.Items) == 0 || len(dflt.Items) > 20 || size > 40<<10 {
+		t.Fatalf("no limit given: %d events, %d bytes", len(dflt.Items), size)
+	}
+	next, _ := read(map[string]any{"session_uid": a, "limit": 200, "cursor": p.NextCursor})
+	if len(next.Items) == 0 || next.Items[0].Position != p.Items[len(p.Items)-1].Position+1 {
+		t.Fatalf("the cursor does not continue after %d", p.Items[len(p.Items)-1].Position)
+	}
+	if more, size := read(map[string]any{"session_uid": a, "limit": 200, "max_bytes": 128 << 10}); size < 64<<10 || len(more.Items) <= len(p.Items) {
+		t.Fatalf("a larger budget: %d bytes, %d events", size, len(more.Items))
+	}
+	// The route takes the same budget and gives the same page.
+	viaMCP, _ := read(map[string]any{"session_uid": a, "limit": 200, "max_bytes": 8192})
+	var viaWeb recall.EventPage
+	if w := get(h, "/api/web/v1/sessions/"+a+"/events?limit=200&max_bytes=8192", admin); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &viaWeb) != nil ||
+		len(viaWeb.Items) != len(viaMCP.Items) || viaWeb.NextCursor == "" || !viaWeb.ByteLimitReached {
+		t.Fatalf("web with max_bytes: %d, %d events, mcp %d", w.Code, len(viaWeb.Items), len(viaMCP.Items))
+	}
+	for _, bad := range []int{recall.EventMinBytes - 1, recall.PageBytes + 1} {
+		text, isError := callTool(t, h, token, "read_events", map[string]any{"session_uid": a, "max_bytes": bad})
+		if !isError || !strings.Contains(text, "invalid_request") {
+			t.Errorf("max_bytes %d: %s", bad, text)
+		}
+	}
+	var web recall.EventPage
+	w := get(h, "/api/web/v1/sessions/"+a+"/events?limit=200", admin)
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &web) != nil || len(web.Items) != 100 || web.ByteLimitReached {
+		t.Fatalf("web default: %d, %d events", w.Code, len(web.Items))
+	}
+	// The browser transcript keeps its own paging and takes no budget.
+	if w := get(h, "/sessions/"+a+"/transcript?max_bytes=4096", admin); w.Code != 400 {
+		t.Fatalf("transcript with max_bytes: %d", w.Code)
 	}
 }

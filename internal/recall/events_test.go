@@ -416,3 +416,96 @@ func TestEventsPageAcrossFramesAndPlainFiles(t *testing.T) {
 		t.Fatalf("plain file: saw %d", n)
 	}
 }
+
+// A byte budget ends a page early, at an event boundary, with a cursor
+// that continues where it stopped (TKT-01M8M9VMRFCHGG2PTB9T8W8Z8B).
+func TestEventsStopAtAByteBudget(t *testing.T) {
+	s := lake(t)
+	uid := ingest(t, s, "budget")
+	evs := events(60, func(i int) string { return fmt.Sprint(i, " ", strings.Repeat("x", 2000)) })
+	big := strings.Repeat("y", 40<<10)
+	evs[30].ContentText = &big
+	// Escaping makes this several times its length in JSON.
+	escaped := strings.Repeat("<\x01", 6<<10)
+	evs[45].ContentText = &escaped
+	publish(t, s, uid, evs)
+	r := NewReader(s.Catalog, s.Normalized)
+	const budget = 8 << 10
+	req := EventRequest{Limit: 200, MaxBytes: budget}
+	next := int64(0)
+	for pages := 0; ; pages++ {
+		if pages > 60 {
+			t.Fatal("too many pages")
+		}
+		p, err := r.Events(t.Context(), catalog.AllBays(), uid, req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(p.Items) == 0 {
+			t.Fatalf("page %d is empty", pages)
+		}
+		used := 0
+		for _, it := range p.Items {
+			if it.Position != next {
+				t.Fatalf("page %d: position %d, want %d", pages, it.Position, next)
+			}
+			next++
+			b, _ := json.Marshal(it)
+			used += len(b)
+		}
+		// No page passes the budget: a large event is cut to fit.
+		if used > budget {
+			t.Fatalf("page %d: %d bytes in %d events over a %d budget", pages, used, len(p.Items), budget)
+		}
+		for _, it := range p.Items {
+			if (it.Position == 30 || it.Position == 45) && (!it.Truncated || it.ContentBytes != len(*evs[it.Position].ContentText)) {
+				t.Fatalf("event %d was not cut and flagged: %+v", it.Position, it)
+			}
+		}
+		if p.End {
+			if p.NextCursor != "" || p.ByteLimitReached {
+				t.Fatalf("last page %+v", p)
+			}
+			break
+		}
+		if !p.ByteLimitReached || p.NextCursor == "" {
+			t.Fatalf("page %d stopped short without saying why: %d events", pages, len(p.Items))
+		}
+		req.Cursor = p.NextCursor
+	}
+	if next != 60 {
+		t.Fatalf("read %d events, want 60", next)
+	}
+	// The default budget is unchanged, and the limit, not bytes, ends this page.
+	p, err := r.Events(t.Context(), catalog.AllBays(), uid, EventRequest{Limit: 5})
+	if err != nil || len(p.Items) != 5 || p.ByteLimitReached {
+		t.Fatalf("default page: %d events, flag %v, %v", len(p.Items), p.ByteLimitReached, err)
+	}
+	for _, bad := range []int{-1, EventMinBytes - 1, PageBytes + 1} {
+		if _, err := r.Events(t.Context(), catalog.AllBays(), uid, EventRequest{MaxBytes: bad}); !errors.Is(err, ErrInvalid) {
+			t.Errorf("max bytes %d: %v", bad, err)
+		}
+	}
+}
+
+// fitItem cuts the text first and drops extra only when the text alone
+// cannot make room.
+func TestFitItemCutsTextThenExtra(t *testing.T) {
+	item := func(text string, extra map[string]any) EventItem {
+		ev := events(1, func(int) string { return text })[0]
+		ev.Extra = extra
+		return EventItem{Position: 0, ContentBytes: len(text), Event: &ev}
+	}
+	got, b := fitItem(item(strings.Repeat("a", 8000), map[string]any{"k": "small"}), 2048)
+	if len(b) > 2048 || !got.Truncated || got.ExtraOmitted || len(*got.Event.ContentText) == 0 || got.Event.Extra == nil {
+		t.Fatalf("text cut: %d bytes, %+v", len(b), got)
+	}
+	got, b = fitItem(item(strings.Repeat("a", 8000), map[string]any{"k": strings.Repeat("e", 4000)}), 2048)
+	if len(b) > 2048 || !got.ExtraOmitted || got.Event.Extra != nil || len(*got.Event.ContentText) == 0 {
+		t.Fatalf("extra dropped, text kept: %d bytes, %+v", len(b), got)
+	}
+	small := item("short", nil)
+	if got, b := fitItem(small, 2048); got.Truncated || len(b) > 2048 {
+		t.Fatalf("a fitting item changed: %+v", got)
+	}
+}

@@ -420,8 +420,9 @@ func scopeIn(ctx context.Context) catalog.Scope {
 	return scope
 }
 
-// parseEvents reads from, limit, cursor and gen. Every key appears at
-// most once and nothing else is accepted.
+// parseEvents reads from, limit, cursor and gen, and max_bytes when a
+// caller lists it in extra. Every key appears at most once and nothing
+// else is accepted.
 func parseEvents(q url.Values, extra ...string) (recall.EventRequest, error) {
 	var req recall.EventRequest
 	for k, v := range q {
@@ -461,6 +462,13 @@ func parseEvents(q url.Values, extra ...string) (recall.EventRequest, error) {
 		}
 		req.Limit = n
 	}
+	if q.Has("max_bytes") {
+		n, err := strconv.Atoi(q.Get("max_bytes"))
+		if err != nil || n < recall.EventMinBytes || n > recall.PageBytes {
+			return req, recall.ErrInvalid
+		}
+		req.MaxBytes = n
+	}
 	req.Cursor = q.Get("cursor")
 	if q.Has("cursor") && req.Cursor == "" {
 		return req, recall.ErrInvalid
@@ -487,7 +495,7 @@ func (s *Server) eventPage(ctx context.Context, scope catalog.Scope, uid string,
 		return recall.EventPage{}, selectErr
 	}
 	scope, q = selected, query
-	req, err := parseEvents(q)
+	req, err := parseEvents(q, "max_bytes")
 	if err != nil {
 		return recall.EventPage{}, err
 	}
