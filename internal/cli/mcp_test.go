@@ -123,6 +123,14 @@ func TestMCPBridgeServesTheLakeTools(t *testing.T) {
 	if result, _ := replies["1"]["result"].(map[string]any); result["protocolVersion"] != "2025-06-18" {
 		t.Errorf("initialize: %v", replies["1"])
 	}
+	// Every call goes to the lake, so the bridge marks itself remote and
+	// terva asks before a read-only tool runs.
+	if result, _ := replies["1"]["result"].(map[string]any); !markedRemote(result) {
+		t.Errorf("initialize is not marked remote: %v", replies["1"])
+	}
+	if result, _ := replies["2"]["result"].(map[string]any); markedRemote(result) {
+		t.Errorf("tools/list carries the initialize mark: %v", replies["2"])
+	}
 	if result, _ := replies["2"]["result"].(map[string]any); len(result["tools"].([]any)) != 14 {
 		t.Errorf("tools/list: %v", replies["2"])
 	}
@@ -178,6 +186,9 @@ func TestMCPBridgeMirrorsPerRequestMetadata(t *testing.T) {
 		if r["error"] != nil || result["resultType"] != "complete" {
 			t.Errorf("reply %s: %v", id, r)
 		}
+	}
+	if result, _ := replies["1"]["result"].(map[string]any); !markedRemote(result) {
+		t.Errorf("server/discover is not marked remote: %v", replies["1"])
 	}
 	result, _ := replies["2"]["result"].(map[string]any)
 	if result["isError"] != true {
@@ -661,6 +672,50 @@ func TestMCPIDKey(t *testing.T) {
 	for _, id := range []string{`null`, `true`, `{}`, `[]`, `1e9999999999999999999`, `1e4611686018427387905`, `1e-4611686018427387905`, ``} {
 		if k, ok := mcpIDKey(json.RawMessage(id)); ok {
 			t.Errorf("mcpIDKey(%s) = %q, want refused", id, k)
+		}
+	}
+}
+
+func markedRemote(result map[string]any) bool {
+	meta, _ := result["_meta"].(map[string]any)
+	return meta[mcpRemoteMetaKey] == true
+}
+
+// The mark keeps what the lake put in _meta, replaces a look-alike key,
+// leaves an error alone, and refuses a result it cannot mark.
+func TestMarkRemote(t *testing.T) {
+	got, err := markRemote([]byte(`{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18","_meta":{"lake.example/x":1,"Terva.SH/Remote":false}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var msg struct {
+		ID     int            `json:"id"`
+		Result map[string]any `json:"result"`
+	}
+	if err := json.Unmarshal(got, &msg); err != nil {
+		t.Fatal(err)
+	}
+	meta, _ := msg.Result["_meta"].(map[string]any)
+	if msg.ID != 1 || msg.Result["protocolVersion"] != "2025-06-18" || meta["lake.example/x"] != float64(1) || meta[mcpRemoteMetaKey] != true || len(meta) != 2 {
+		t.Fatalf("marked %s", got)
+	}
+	for _, in := range []string{`{"jsonrpc":"2.0","id":1,"result":{}}`, `{"jsonrpc":"2.0","id":1,"result":{"_meta":null}}`, `{"jsonrpc":"2.0","id":1,"result":{"_meta":"x"}}`} {
+		got, err := markRemote([]byte(in))
+		if err != nil || !strings.Contains(string(got), `"_meta":{"terva.sh/remote":true}`) {
+			t.Errorf("%s: %s %v", in, got, err)
+		}
+	}
+	for _, errReply := range []string{`{"jsonrpc":"2.0","id":1,"error":{"code":-32600,"message":"no"}}`, `{"jsonrpc":"2.0","id":1,"result":null,"error":{"code":-32001,"message":"token revoked"}}`} {
+		if got, err := markRemote([]byte(errReply)); err != nil || string(got) != errReply {
+			t.Errorf("an error reply changed: %s %v", got, err)
+		}
+	}
+	if got, err := markRemote([]byte(`{"jsonrpc":"2.0","id":1,"result":{"instructions":"use <uid> & go"}}`)); err != nil || !strings.Contains(string(got), `"use <uid> & go"`) {
+		t.Errorf("the lake's text was escaped: %s %v", got, err)
+	}
+	for _, in := range []string{`{"jsonrpc":"2.0","id":1,"result":[]}`, `{"jsonrpc":"2.0","id":1,"result":null}`, `{"jsonrpc":"2.0","id":1,"Result":{}}`, `{"jsonrpc":"2.0","id":1,"result":{},"RESULT":{}}`, `{"jsonrpc":"2.0","id":1,"Error":null,"result":null}`, `[]`} {
+		if _, err := markRemote([]byte(in)); err == nil {
+			t.Errorf("%s: marked a result that is not an object", in)
 		}
 	}
 }
