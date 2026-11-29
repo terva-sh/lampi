@@ -17,7 +17,8 @@ Every read is limited to the [bays](policy.md#bays) the signed-in user reads:
 every bay for an admin, and otherwise the bays its IdP groups are granted. A
 session outside them is `404 not_found`, the same answer as one that is not
 stored, and lists, counts and search hits leave it out. The search `coverage`
-object counts the whole lake, so it is zero for anyone but an admin.
+object counts the whole lake for an admin, and otherwise only the sessions
+the caller reads.
 Other catalog failures are `500 read_failed`. Detailed normalization errors and
 raw manifests never appear in these responses.
 
@@ -364,9 +365,9 @@ aggregates. Single-session reads return 404 `not_found` outside selected
 bays. Search, event and discovery continuations bind the resolved selection
 and access scope; a changed context requires restarting. Current membership
 is rechecked even with an unchanged cursor. Omitting `bays` preserves the
-full authorized scope. Whole-lake index coverage is omitted for a selected
-scope, while search cursors and diagnosis truncation retain their existing
-meaning. This selector changes neither membership nor authorization.
+full authorized scope. Whole-lake index coverage is replaced by coverage of
+the selected sessions, while search cursors and diagnosis truncation retain
+their existing meaning. This selector changes neither membership nor authorization.
 
 Example: `/api/read/v1/tools?bays=code-reviews,shared&all=true`.
 MCP uses the same `bays` string; CLI uses `--bays code-reviews,shared`.
@@ -456,8 +457,10 @@ read in the token's scope:
 - The scope is the token's: its bays, or every bay for a token from
   before bays, narrowed to its sessions when it names any. A session
   outside the scope is `not_found`, the same as one that is not there.
-  Search drops hits outside the scope, and `coverage` is reported only to
-  a token that reads every session.
+  Search leaves out hits outside the scope before it fills a page, so a
+  page is not emptied by newer hits in other bays. `coverage` counts the
+  whole lake only for a token that reads every session, and otherwise
+  only the sessions the token reads.
 
 The protocol is served by the official Go SDK,
 [`github.com/modelcontextprotocol/go-sdk`](https://github.com/modelcontextprotocol/go-sdk).

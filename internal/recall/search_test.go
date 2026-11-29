@@ -487,3 +487,94 @@ func TestStructuredFilters(t *testing.T) {
 		}
 	}
 }
+
+// A bay whose hits are older than many hits elsewhere still fills the
+// first page: scope is applied before the page limit, not after it
+// (TKT-01M8M9VMNDZ5N8N8S0MF7QFZC7).
+func TestScopedSearchFindsAMinorityBay(t *testing.T) {
+	s := lake(t)
+	ctx := t.Context()
+	minor := ingestAs(t, s, "claude", "minor", "")
+	other := ingestAs(t, s, "claude", "other", "")
+	bay, err := s.Catalog.CreateBay(ctx, "minor", "admin", time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Catalog.AddToBay(ctx, catalog.Membership{SessionUID: minor, Bay: "minor", Actor: "admin", Via: catalog.ViaCLI}, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	x := openIndex(t, s)
+	publish(t, s, minor, events(3, func(i int) string { return fmt.Sprint("review minor ", i) }))
+	pass(t, x)
+	// Indexed after, so every one of these is newer than the bay's hits.
+	publish(t, s, other, events(300, func(i int) string { return fmt.Sprint("review other ", i) }))
+	pass(t, x)
+
+	for name, scope := range map[string]catalog.Scope{
+		"bay":      catalog.InBays([]string{bay.ID}),
+		"selected": catalog.AllBays().SelectBays([]string{bay.ID}),
+		"named":    catalog.AllBays().OnlySessions([]string{minor}),
+	} {
+		for _, req := range []SearchRequest{
+			{Scope: scope, Query: "review", Limit: 2},
+			{Scope: scope, EventType: normalize.EventMessage, Limit: 2},
+		} {
+			var got []Hit
+			for page := 0; ; page++ {
+				p := search(t, x, req)
+				if len(p.Items) == 0 && p.NextCursor != "" {
+					t.Fatalf("%s: page %d is empty but continues", name, page)
+				}
+				got = append(got, p.Items...)
+				if page == 0 {
+					if len(p.Items) != 2 {
+						t.Fatalf("%s: first page has %d hits, want 2", name, len(p.Items))
+					}
+					if c := p.Coverage; c.Ready != 1 || c.Indexed != 1 {
+						t.Fatalf("%s: coverage %+v, want the one session the scope reads", name, c)
+					}
+				}
+				if p.NextCursor == "" {
+					break
+				}
+				req.Cursor = p.NextCursor
+			}
+			if len(got) != 3 {
+				t.Fatalf("%s: %d hits across pages, want 3", name, len(got))
+			}
+			for _, h := range got {
+				if h.SessionUID != minor {
+					t.Fatalf("%s: hit outside scope: %+v", name, h)
+				}
+			}
+		}
+		yes := true
+		for _, req := range []SearchRequest{
+			{Query: "review"}, {EventType: normalize.EventMessage}, {Actor: normalize.ActorUser},
+			{ToolName: "Bash"}, {ToolError: &yes}, {RawType: "function_call"},
+		} {
+			req.Scope, req.Limit = scope, 5
+			if plan := queryPlan(t, x, x.mustNarrow(t, req)); strings.Contains(plan, "TEMP B-TREE") {
+				t.Fatalf("%s: scoped search %+v sorts in a temp b-tree: %s", name, req, plan)
+			}
+		}
+		p, nav, err := x.SearchNumbered(ctx, SearchRequest{Scope: scope, Query: "review", Limit: 2})
+		if err != nil || len(p.Items) != 2 || len(nav.Cursors) != 2 {
+			t.Fatalf("%s: numbered search: %d hits, %d pages, %v", name, len(p.Items), len(nav.Cursors), err)
+		}
+	}
+	if p := search(t, x, SearchRequest{Scope: catalog.Scope{}, Query: "review"}); len(p.Items) != 0 || p.NextCursor != "" || p.Coverage.Ready != 0 {
+		t.Fatalf("the zero scope reads something: %+v", p)
+	}
+	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "review"}); p.Coverage.Ready != 2 {
+		t.Fatalf("whole-lake coverage: %+v", p.Coverage)
+	}
+}
+
+func (x *Index) mustNarrow(t *testing.T, req SearchRequest) SearchRequest {
+	t.Helper()
+	if err := x.narrow(t.Context(), &req); err != nil {
+		t.Fatal(err)
+	}
+	return req
+}

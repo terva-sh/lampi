@@ -25,7 +25,11 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	if err != nil {
 		return page, catalog.PageNavigation{}, err
 	}
-	query, args := searchSQL(req, -1)
+	scoped := req
+	if err := x.narrow(ctx, &scoped); err != nil {
+		return page, catalog.PageNavigation{}, err
+	}
+	query, args := searchSQL(scoped, -1)
 	query = "SELECT d.id,d.session_uid,i.gen" + query[strings.Index(query, "\n\t\tFROM "):]
 	query = strings.TrimSuffix(query, " LIMIT ?")
 	args = args[:len(args)-1]

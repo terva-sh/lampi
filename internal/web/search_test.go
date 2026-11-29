@@ -45,8 +45,8 @@ func TestSearchAPIIsGuardedValidatedAndCurrent(t *testing.T) {
 		t.Fatal("search", w.Code, w.Body.String())
 	}
 	hit := page.Items[0]
-	if hit.Position != 7 || hit.NativeID != "searchable" || hit.SessionUID != uid || !strings.Contains(hit.Link, "at=7") || page.Coverage.Indexed != 0 {
-		// Coverage counts the whole lake; a viewer is not told it.
+	if hit.Position != 7 || hit.NativeID != "searchable" || hit.SessionUID != uid || !strings.Contains(hit.Link, "at=7") || page.Coverage.Indexed != 1 {
+		// A viewer is told coverage of the sessions it reads, not the lake.
 		t.Fatalf("hit %+v coverage %+v", hit, page.Coverage)
 	}
 	for _, bad := range []string{"", "?q=", "?q=ab", "?q=abc&since=yesterday", "?q=abc&since=2026-09-03&until=2026-09-02", "?q=abc&x=1", "?q=abc&limit=201", "?q=abc&q=def", "?q=abc&unlinked=maybe", "?q=abc&cursor=nope", "?q=abc&harness=vim"} {
