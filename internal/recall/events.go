@@ -188,7 +188,7 @@ func (s *snapshot) lines(ctx context.Context, pos, off int64) (br *bufio.Reader,
 // rename after the open does not change what the descriptor reads.
 func (r *Reader) open(ctx context.Context, uid string) (*snapshot, error) {
 	if !validUID(uid) {
-		return nil, ErrInvalid
+		return nil, invalid("session_uid")
 	}
 	for attempt := 0; ; attempt++ {
 		before, err := r.publication(ctx, uid)
@@ -317,14 +317,21 @@ func (r *Reader) Events(ctx context.Context, scope catalog.Scope, uid string, re
 	if req.MaxBytes == 0 {
 		req.MaxBytes = PageBytes
 	}
-	if req.Limit < 1 || req.Limit > MaxLimit || req.From < 0 || req.Gen < 0 || req.MaxBytes < EventMinBytes || req.MaxBytes > PageBytes {
-		return EventPage{}, ErrInvalid
+	switch {
+	case req.Limit < 1 || req.Limit > MaxLimit:
+		return EventPage{}, invalid("limit")
+	case req.From < 0:
+		return EventPage{}, invalid("from")
+	case req.Gen < 0:
+		return EventPage{}, invalid("gen")
+	case req.MaxBytes < EventMinBytes || req.MaxBytes > PageBytes:
+		return EventPage{}, invalid("max_bytes")
 	}
 	var cur cursor
 	if req.Cursor != "" {
 		var err error
 		if cur, err = r.verify(req.Cursor); err != nil || cur.UID != uid || cur.Scope != scope.Fingerprint() {
-			return EventPage{}, ErrInvalid
+			return EventPage{}, invalid("cursor")
 		}
 	}
 	snap, err := r.open(ctx, uid)
@@ -341,7 +348,7 @@ func (r *Reader) Events(ctx context.Context, scope catalog.Scope, uid string, re
 			return EventPage{}, ErrGenerationChanged
 		}
 		if cur.Off < 0 || cur.Off > snap.size || cur.Pos < 0 {
-			return EventPage{}, ErrInvalid
+			return EventPage{}, invalid("cursor")
 		}
 		pos, off = cur.Pos, cur.Off
 	}
@@ -597,7 +604,7 @@ func skipLines(ctx context.Context, br *bufio.Reader, n int64) (int64, int64, er
 // sessions in bays it does not read.
 func (r *Reader) inScope(ctx context.Context, scope catalog.Scope, uid string) error {
 	if !validUID(uid) {
-		return ErrInvalid
+		return invalid("session_uid")
 	}
 	ok, err := r.catalog.SessionInScope(ctx, scope, uid)
 	if err != nil {

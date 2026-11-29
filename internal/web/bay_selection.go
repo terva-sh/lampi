@@ -16,7 +16,7 @@ func (s *Server) selectedReadScope(ctx context.Context, scope catalog.Scope, q u
 		return scope, q, nil
 	}
 	if len(values) != 1 || values[0] == "" {
-		return catalog.Scope{}, q, recall.ErrInvalid
+		return catalog.Scope{}, q, &recall.FilterError{Param: "bays"}
 	}
 	next, err := s.catalog.SelectReadBays(ctx, scope, values[0])
 	if err != nil {

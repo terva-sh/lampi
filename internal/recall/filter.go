@@ -39,6 +39,10 @@ func (e *FilterError) Error() string { return "recall: invalid " + e.Param }
 
 func (e *FilterError) Unwrap() error { return ErrInvalid }
 
+// invalid names the request field param, as its query parameter, for a
+// value that is out of range or malformed.
+func invalid(param string) error { return &FilterError{Param: param} }
+
 // Validate checks every value against the vocabulary and caps that
 // search uses, and reports the first one that fails.
 func (f EventFilter) Validate() error {

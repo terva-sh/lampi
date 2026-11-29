@@ -54,8 +54,13 @@ type ExcerptRequest struct {
 // span that starts past the end is ErrInvalid. A session outside scope
 // is ErrNotFound, as one that is not stored.
 func (r *Reader) Excerpt(ctx context.Context, scope catalog.Scope, uid string, req ExcerptRequest) (Excerpt, error) {
-	if req.From < 0 || req.Count < 1 || req.Count > ExcerptMaxEvents || req.Gen < 0 {
-		return Excerpt{}, ErrInvalid
+	switch {
+	case req.From < 0:
+		return Excerpt{}, invalid("from")
+	case req.Count < 1 || req.Count > ExcerptMaxEvents:
+		return Excerpt{}, invalid("count")
+	case req.Gen < 0:
+		return Excerpt{}, invalid("gen")
 	}
 	if err := r.inScope(ctx, scope, uid); err != nil {
 		return Excerpt{}, err
@@ -105,7 +110,8 @@ func (r *Reader) Excerpt(ctx context.Context, scope catalog.Scope, uid string, r
 		}
 	}
 	if ex.Events == 0 {
-		return ex, ErrInvalid
+		// The span starts past the last event.
+		return ex, invalid("from")
 	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "Excerpt from a stored %s session (lampi session lake).\n", summary.Harness)

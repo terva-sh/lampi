@@ -901,3 +901,63 @@ func TestMCPReadEventsDefaultsToAContextSizedPage(t *testing.T) {
 		t.Fatalf("transcript with max_bytes: %d", w.Code)
 	}
 }
+
+// A refused argument is named, so an agent can fix the call, but its
+// value and any unknown name are never echoed
+// (TKT-01M8M3ADMVA5VG2X4YE8B2DE41).
+func TestMCPInvalidRequestNamesTheArgument(t *testing.T) {
+	lake, idp, h, _, index := mcpLake(t)
+	a := seedHarness(t, lake, "codex", "sid-a")
+	publishNormalized(t, lake, a, toolEvents("codex", "Bash git push", "Read README.md"))
+	if err := index.Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	admin := signInAs(t, idp, h, "owners")
+	token, _ := mintReadTokenWith(t, h, admin, "agent", "", catalog.PermEventsRead)
+	for _, c := range []struct {
+		tool  string
+		args  map[string]any
+		param string
+	}{
+		{"search", map[string]any{"q": "ab"}, "q"},
+		{"search", map[string]any{}, "q"},
+		{"search", map[string]any{"q": []string{"push"}}, "q"},
+		{"search", map[string]any{"q": "push", "limit": 201}, "limit"},
+		{"search", map[string]any{"q": "push", "limit": 1.5}, "limit"},
+		{"search", map[string]any{"q": "push", "cursor": "forged-secret"}, "cursor"},
+		{"search", map[string]any{"q": "push", "since": "yesterday-secret"}, "since"},
+		{"search", map[string]any{"q": "push", "event_type": "bogus-secret"}, "event_type"},
+		{"search", map[string]any{"q": "push", "unlinked": true, "project": "p"}, "unlinked"},
+		{"search", map[string]any{"q": "push", "nope-secret": "x"}, ""},
+		{"search", map[string]any{"q": "push", "nope-secret": []int{1}}, ""},
+		{"read_events", map[string]any{}, "session_uid"},
+		{"read_events", map[string]any{"session_uid": a, "from": -1}, "from"},
+		{"read_events", map[string]any{"session_uid": a, "max_bytes": 10}, "max_bytes"},
+		{"read_events", map[string]any{"session_uid": a, "cursor": "forged-secret"}, "cursor"},
+		{"copy_excerpt", map[string]any{"session_uid": a, "from": 99}, "from"},
+		{"copy_excerpt", map[string]any{"session_uid": a, "count": 0}, "count"},
+		{"read_events", map[string]any{"session_uid": "../secret"}, "session_uid"},
+		{"copy_excerpt", map[string]any{"session_uid": "../secret"}, "session_uid"},
+		{"search", map[string]any{"q": "push", "bays": ""}, "bays"},
+		// An unknown name is checked first, whatever the map order.
+		{"search", map[string]any{"q": "push", "limit": 1.5, "nope-secret": []int{1}}, ""},
+		{"search", map[string]any{"q": "push", "limit": 1.5, "since": []int{1}}, "limit"},
+	} {
+		text, isError := callTool(t, h, token, c.tool, c.args)
+		var body map[string]string
+		if !isError || json.Unmarshal([]byte(text), &body) != nil || body["error"] != "invalid_request" || body["param"] != c.param || body["hint"] == "" {
+			t.Errorf("%s %v: %s, want param %q", c.tool, c.args, text, c.param)
+		}
+		if strings.Contains(text, "secret") {
+			t.Errorf("%s %v: a value or unknown name was echoed: %s", c.tool, c.args, text)
+		}
+	}
+	// The web API answers with the same body.
+	var body map[string]string
+	if w := get(h, "/api/web/v1/search?q=ab", admin); w.Code != 400 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["param"] != "q" {
+		t.Errorf("web search: %d %s", w.Code, w.Body.String())
+	}
+	if w := get(h, "/api/web/v1/search?q=push&q=pull", admin); w.Code != 400 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["param"] != "q" {
+		t.Errorf("repeated q: %d %s", w.Code, w.Body.String())
+	}
+}
