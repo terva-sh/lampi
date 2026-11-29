@@ -448,7 +448,13 @@ read in the token's scope:
   link to a person.
 - A refused argument or a failed read is a tool result with `isError`
   true. Its text is the route's error body, such as
-  `{"error":"invalid_request"}`, with a `hint` that says what to change.
+  `{"error":"invalid_request","param":"limit"}`, with a `hint` that says
+  what to change. `param` names the argument that was wrong, missing or
+  repeated, when the lake can tell which one. It never carries the
+  value, and never names an argument the tool does not take, since such
+  a name could be anything. A body without `param` can mean an unknown
+  name, or a refusal not tied to one argument, such as some by the bay
+  tools.
 - An unknown tool is JSON-RPC error `-32602`.
 - Each read token gets a burst of 30 tool calls, then 2 a second. A call
   over that is a tool result with `isError` true, the body

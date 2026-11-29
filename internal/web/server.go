@@ -7,9 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -425,21 +427,8 @@ func scopeIn(ctx context.Context) catalog.Scope {
 // else is accepted.
 func parseEvents(q url.Values, extra ...string) (recall.EventRequest, error) {
 	var req recall.EventRequest
-	for k, v := range q {
-		if len(v) != 1 {
-			return req, recall.ErrInvalid
-		}
-		switch k {
-		case "from", "limit", "cursor", "gen":
-		default:
-			ok := false
-			for _, e := range extra {
-				ok = ok || k == e
-			}
-			if !ok {
-				return req, recall.ErrInvalid
-			}
-		}
+	if err := checkParams(q, append([]string{"from", "limit", "cursor", "gen"}, extra...)...); err != nil {
+		return req, err
 	}
 	for _, f := range []struct {
 		key  string
@@ -450,7 +439,7 @@ func parseEvents(q url.Values, extra ...string) (recall.EventRequest, error) {
 		}
 		n, err := strconv.ParseInt(q.Get(f.key), 10, 64)
 		if err != nil || n < 0 {
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: f.key}
 		}
 		*f.dest = n
 	}
@@ -458,22 +447,41 @@ func parseEvents(q url.Values, extra ...string) (recall.EventRequest, error) {
 	if q.Has("limit") {
 		n, err := strconv.Atoi(q.Get("limit"))
 		if err != nil || n < 1 || n > recall.MaxLimit {
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: "limit"}
 		}
 		req.Limit = n
 	}
 	if q.Has("max_bytes") {
 		n, err := strconv.Atoi(q.Get("max_bytes"))
 		if err != nil || n < recall.EventMinBytes || n > recall.PageBytes {
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: "max_bytes"}
 		}
 		req.MaxBytes = n
 	}
 	req.Cursor = q.Get("cursor")
 	if q.Has("cursor") && req.Cursor == "" {
-		return req, recall.ErrInvalid
+		return req, &recall.FilterError{Param: "cursor"}
 	}
 	return req, nil
+}
+
+// checkParams refuses a parameter that is not in allowed, without
+// naming it, since an unknown name could be anything, and then names
+// the first, in sorted order, that is given more than once, so the same
+// request always gets the same answer.
+func checkParams(q url.Values, allowed ...string) error {
+	keys := slices.Sorted(maps.Keys(q))
+	for _, k := range keys {
+		if !slices.Contains(allowed, k) {
+			return recall.ErrInvalid
+		}
+	}
+	for _, k := range keys {
+		if len(q[k]) != 1 {
+			return &recall.FilterError{Param: k}
+		}
+	}
+	return nil
 }
 
 func (s *Server) sessionEvents(w http.ResponseWriter, r *http.Request) {
@@ -511,15 +519,8 @@ var errSearchOff = errors.New("web: search is not enabled")
 // day.
 func parseSearch(q url.Values) (recall.SearchRequest, error) {
 	var req recall.SearchRequest
-	for k, v := range q {
-		if len(v) != 1 {
-			return req, recall.ErrInvalid
-		}
-		switch k {
-		case "q", "harness", "project", "unlinked", "since", "until", "limit", "cursor", "event_type", "actor", "tool", "tool_error", "raw_type":
-		default:
-			return req, recall.ErrInvalid
-		}
+	if err := checkParams(q, "q", "harness", "project", "unlinked", "since", "until", "limit", "cursor", "event_type", "actor", "tool", "tool_error", "raw_type"); err != nil {
+		return req, err
 	}
 	req.Query = q.Get("q")
 	req.Harness = q.Get("harness")
@@ -535,7 +536,7 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 		v := q.Get("tool_error") == "true"
 		req.ToolError = &v
 	default:
-		return req, recall.ErrInvalid
+		return req, &recall.FilterError{Param: "tool_error"}
 	}
 	if q.Has("unlinked") {
 		switch q.Get("unlinked") {
@@ -543,13 +544,13 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 			req.Unlinked = true
 		case "false", "":
 		default:
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: "unlinked"}
 		}
 	}
 	if q.Has("limit") && q.Get("limit") != "" {
 		n, err := strconv.Atoi(q.Get("limit"))
 		if err != nil || n < 1 || n > recall.SearchMaxLimit {
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: "limit"}
 		}
 		req.Limit = n
 	}
@@ -564,7 +565,7 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 		}
 		t, err := recall.ParseWhen(raw, f.end)
 		if err != nil {
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: f.key}
 		}
 		*f.dest = &t
 	}
@@ -604,15 +605,8 @@ func (s *Server) runSearch(ctx context.Context, scope catalog.Scope, q url.Value
 // parseExcerpt reads from, count and gen for a copy-out span.
 func parseExcerpt(q url.Values) (recall.ExcerptRequest, error) {
 	var req recall.ExcerptRequest
-	for k, v := range q {
-		if len(v) != 1 {
-			return req, recall.ErrInvalid
-		}
-		switch k {
-		case "from", "count", "gen":
-		default:
-			return req, recall.ErrInvalid
-		}
+	if err := checkParams(q, "from", "count", "gen"); err != nil {
+		return req, err
 	}
 	for _, f := range []struct {
 		key string
@@ -623,7 +617,7 @@ func parseExcerpt(q url.Values) (recall.ExcerptRequest, error) {
 		}
 		n, err := strconv.ParseInt(q.Get(f.key), 10, 64)
 		if err != nil || n < 0 {
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: f.key}
 		}
 		*f.dst = n
 	}
@@ -631,7 +625,7 @@ func parseExcerpt(q url.Values) (recall.ExcerptRequest, error) {
 	if q.Has("count") {
 		n, err := strconv.Atoi(q.Get("count"))
 		if err != nil || n < 1 || n > recall.ExcerptMaxEvents {
-			return req, recall.ErrInvalid
+			return req, &recall.FilterError{Param: "count"}
 		}
 		req.Count = n
 	} else {

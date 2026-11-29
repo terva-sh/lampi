@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -270,6 +271,21 @@ func mcpArgs(tool string, args json.RawMessage) (uid string, q url.Values, err e
 		return "", q, err
 	}
 	q, err = mcpQuery(args)
+	// A wrong type is named only when the tool has an argument of that
+	// name: any other name could be anything, and is not echoed.
+	// An unknown name is reported first, whatever else is wrong, so the
+	// same arguments always get the same answer.
+	var bad *recall.FilterError
+	if errors.As(err, &bad) {
+		var names map[string]json.RawMessage
+		_ = json.Unmarshal(args, &names)
+		for name := range names {
+			if !mcpToolHasArg(tool, name) {
+				err = recall.ErrInvalid
+				break
+			}
+		}
+	}
 	if sessionTool(tool) {
 		uid = q.Get("session_uid")
 		q.Del("session_uid")
@@ -287,8 +303,8 @@ func (s *Server) mcpCall(ctx context.Context, req *mcp.CallToolRequest) (*mcp.Ca
 	}
 	name := req.Params.Name
 	uid, q, err := mcpArgs(name, req.Params.Arguments)
-	if sessionTool(name) && uid == "" {
-		err = recall.ErrInvalid
+	if sessionTool(name) && uid == "" && err == nil {
+		err = &recall.FilterError{Param: "session_uid"}
 	}
 	if err != nil {
 		return toolError(err), nil
@@ -367,6 +383,19 @@ const (
 	mcpEventLimit = 20
 )
 
+// mcpToolHasArg says whether the tool named tool takes an argument
+// named arg, by its input schema.
+func mcpToolHasArg(tool, arg string) bool {
+	i := slices.IndexFunc(mcpTools, func(t *mcp.Tool) bool { return t.Name == tool })
+	if i < 0 {
+		return false
+	}
+	schema, _ := mcpTools[i].InputSchema.(map[string]any)
+	props, _ := schema["properties"].(map[string]any)
+	_, ok := props[arg]
+	return ok
+}
+
 // sessionTool says whether a tool reads one session, named by its
 // session_uid argument.
 func sessionTool(name string) bool {
@@ -388,8 +417,9 @@ func mcpQuery(args json.RawMessage) (url.Values, error) {
 	if err := dec.Decode(&m); err != nil {
 		return q, recall.ErrInvalid
 	}
-	for k, v := range m {
-		switch v := v.(type) {
+	// In sorted order, so the same arguments always name the same one.
+	for _, k := range slices.Sorted(maps.Keys(m)) {
+		switch v := m[k].(type) {
 		case nil:
 		case string:
 			q.Set(k, v)
@@ -398,11 +428,11 @@ func mcpQuery(args json.RawMessage) (url.Values, error) {
 		case json.Number:
 			n, err := v.Int64()
 			if err != nil {
-				return q, recall.ErrInvalid
+				return q, &recall.FilterError{Param: k}
 			}
 			q.Set(k, strconv.FormatInt(n, 10))
 		default:
-			return q, recall.ErrInvalid
+			return q, &recall.FilterError{Param: k}
 		}
 	}
 	return q, nil
@@ -413,7 +443,7 @@ var mcpHints = map[string]string{
 	"selection_too_large":       "The complete selection or plan exceeds its bound (500 candidates or 8 MiB). Narrow it or use explicit reviewed batches; no sample was returned.",
 	"invalid_bay_selection":     "A selected bay is unknown or inaccessible. Use list_bays to find visible IDs or names; give at most 20 comma-separated refs.",
 	"invalid_filters_or_cursor": "A metadata filter or cursor is invalid. Use the same filters, page limit and access scope that produced the cursor, or restart enumeration without a cursor.",
-	"invalid_request":           "An argument is missing, unknown, out of range or of the wrong type. Text needs at least 3 characters unless a filter is given; limits run from 1 to 200; dates are RFC 3339 or YYYY-MM-DD in UTC; a cursor goes with the same other arguments that produced it.",
+	"invalid_request":           "An argument is missing, unknown, out of range or of the wrong type; param names it when the lake can tell which one, but never an argument name the tool does not take, so check the names against the tool's schema when there is no param. Text needs at least 3 characters unless a filter is given; limits run from 1 to 200; dates are RFC 3339 or YYYY-MM-DD in UTC; a cursor goes with the same other arguments that produced it.",
 	"not_found":                 "No session with this uid is readable with this token.",
 	"generation_changed":        "The session was normalized again after gen or the cursor was read. Call again without gen and cursor.",
 	"transcript_unavailable":    "The session has no readable normalized transcript; state says why.",

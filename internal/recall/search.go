@@ -163,13 +163,14 @@ func (req SearchRequest) fingerprint() string {
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
-// ValidateQuery reports whether q is a searchable literal.
+// ValidateQuery reports whether q is a searchable literal. Its error
+// names q.
 func ValidateQuery(q string) error {
 	if len(q) > QueryMaxBytes || !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
-		return ErrInvalid
+		return invalid("q")
 	}
 	if utf8.RuneCountInString(strings.TrimSpace(q)) < QueryMinRunes {
-		return ErrInvalid
+		return invalid("q")
 	}
 	return nil
 }
@@ -297,16 +298,22 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 	if req.Limit == 0 {
 		req.Limit = SearchDefaultLimit
 	}
-	if req.Limit < 1 || req.Limit > SearchMaxLimit || len(req.Project) > 4096 || (req.Unlinked && req.Project != "") {
-		return -1, ErrInvalid
+	switch {
+	case req.Limit < 1 || req.Limit > SearchMaxLimit:
+		return -1, invalid("limit")
+	case len(req.Project) > 4096:
+		return -1, invalid("project")
+	case req.Unlinked && req.Project != "":
+		return -1, invalid("unlinked")
 	}
+	// With neither text nor an event filter, q is what is missing.
 	if req.Query != "" || !req.hasEventFilter() {
 		if err := ValidateQuery(req.Query); err != nil {
 			return -1, err
 		}
 	}
-	if req.Filter().Validate() != nil {
-		return -1, ErrInvalid
+	if err := req.Filter().Validate(); err != nil {
+		return -1, err
 	}
 	fp := req.fingerprint()
 	var before int64 = -1
@@ -314,7 +321,7 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 		var c searchCursor
 		body, err := reader.verifySigned(req.Cursor)
 		if err != nil || json.Unmarshal(body, &c) != nil || c.V != 1 || c.Filter != fp || c.Before <= 0 {
-			return -1, ErrInvalid
+			return -1, invalid("cursor")
 		}
 		before = c.Before
 	}
