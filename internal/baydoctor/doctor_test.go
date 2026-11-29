@@ -1,8 +1,10 @@
 package baydoctor
 
 import (
+	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -169,5 +171,30 @@ func TestOverlappingMappingsRespectMigrationDestinationLimit(t *testing.T) {
 	r := Evaluate([]catalog.SessionMetadata{metadata("review", "/linux/vuoro/worktrees/run", "claude")}, p, map[string]string{"reviews": "reviews", "learning": "learning"}, "scope", true, time.Now())
 	if len(r.Findings) != 1 || r.Findings[0].Status != "destination_limit" || r.Findings[0].Preview != nil {
 		t.Fatal("unusable handoff", r)
+	}
+}
+
+// The report's time is UTC whatever the host's zone, as every other read
+// reports it, and an ignore entry still expires at the same instant
+// (TKT-01M8M3ADK438J1M70T9W1GXWQB).
+func TestReportTimeIsUTC(t *testing.T) {
+	p := fixturePolicy()
+	s := metadata("review", "/linux/vuoro/worktrees/run", "claude")
+	resolved := map[string]string{"reviews": "review-id", "learning": "learning-id"}
+	now := time.Date(2026, 11, 29, 8, 23, 6, 0, time.FixedZone("CST", -6*3600))
+	r := Evaluate([]catalog.SessionMetadata{s}, p, resolved, "scope", true, now)
+	b, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if r.AsOf.Location() != time.UTC || !r.AsOf.Equal(now) || !strings.Contains(string(b), `"as_of":"2026-11-29T14:23:06Z"`) {
+		t.Fatalf("as_of %v in %s", r.AsOf, b)
+	}
+	p.Ignore = []Ignore{{FindingID: r.Findings[0].ID, Scope: "scope", Version: Version, Until: now.Add(time.Minute).UTC()}}
+	if r := Evaluate([]catalog.SessionMetadata{s}, p, resolved, "scope", true, now); r.Suppressed != 1 {
+		t.Fatal("an ignore in UTC does not apply to a local now")
+	}
+	if r := Evaluate([]catalog.SessionMetadata{s}, p, resolved, "scope", true, now.Add(2*time.Minute)); r.Suppressed != 0 {
+		t.Fatal("an expired ignore still applies")
 	}
 }
