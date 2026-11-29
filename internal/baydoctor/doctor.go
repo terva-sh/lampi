@@ -208,7 +208,7 @@ func Recommend(ctx context.Context, c *catalog.Catalog, scope catalog.Scope, req
 // Evaluate is pure so labeled fixtures can compare decisions independently of
 // the catalog. resolved contains only authorized destination IDs.
 func Evaluate(sessions []catalog.SessionMetadata, p Policy, resolved map[string]string, scope string, complete bool, now time.Time) Report {
-	r := Report{Version: Version, Scope: scope, AsOf: now, Complete: complete, Findings: []Finding{}, Abstentions: []Abstention{}, Warnings: []string{"Advisory user-mapped metadata only; workflow provenance is unavailable and content was not inspected. Review purpose before previewing. Historical suggestions install no future route, create no bay and grant no access."}}
+	r := Report{Version: Version, Scope: scope, AsOf: now.UTC(), Complete: complete, Findings: []Finding{}, Abstentions: []Abstention{}, Warnings: []string{"Advisory user-mapped metadata only; workflow provenance is unavailable and content was not inspected. Review purpose before previewing. Historical suggestions install no future route, create no bay and grant no access."}}
 	if len(p.Mappings) == 0 {
 		r.Warnings = append(r.Warnings, "No destination policy supplied; no purpose or bay names were guessed.")
 	}
