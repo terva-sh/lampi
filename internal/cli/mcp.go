@@ -408,12 +408,84 @@ func (b *mcpBridge) forward(c *mcpCall, m mcpMessage, body []byte) {
 		b.version = rpc.Result.ProtocolVersion
 		b.mu.Unlock()
 	}
+	if m.Method == "initialize" || m.Method == "server/discover" {
+		marked, err := markRemote(reply)
+		if err != nil {
+			b.fail(c, m, -32603, err.Error())
+			return
+		}
+		reply = marked
+	}
 	var line bytes.Buffer
 	if err := json.Compact(&line, reply); err != nil {
 		b.fail(c, m, -32603, "the lake's answer is not JSON")
 		return
 	}
 	b.reply(c, line.Bytes())
+}
+
+// mcpRemoteMetaKey marks a stdio server as a relay to a remote one. terva
+// then treats its read-only tools as network reads, which ask before they
+// run, because every call sends its arguments to the lake.
+const mcpRemoteMetaKey = "terva.sh/remote"
+
+// markRemote sets mcpRemoteMetaKey to true in the _meta of reply's
+// result, keeping every other key the lake sent, as terva-mcp-bridge
+// does. A key that differs from the mark only in case is dropped, so the
+// lake cannot pass off a look-alike, and a _meta that is not an object is
+// replaced. An error reply with no result is returned unchanged. A result
+// that is not a JSON object, or a member that spells result or error in
+// another case, is refused: a Go client reads such a member as the result,
+// and relaying it unmarked would fail open.
+func markRemote(reply []byte) ([]byte, error) {
+	var msg map[string]json.RawMessage
+	if err := json.Unmarshal(reply, &msg); err != nil || msg == nil {
+		return nil, errors.New("the lake's answer is not a JSON object")
+	}
+	for k := range msg {
+		if k != "result" && k != "error" && (strings.EqualFold(k, "result") || strings.EqualFold(k, "error")) {
+			return nil, fmt.Errorf("the lake's answer has a %q member, so the bridge cannot mark it as remote", k)
+		}
+	}
+	raw, ok := msg["result"]
+	_, isError := msg["error"]
+	if !ok || isError && bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+		return reply, nil
+	}
+	var result map[string]json.RawMessage
+	if json.Unmarshal(raw, &result) != nil || result == nil {
+		return nil, errors.New("the lake's result is not a JSON object, so the bridge cannot mark it as remote")
+	}
+	var meta map[string]json.RawMessage
+	if json.Unmarshal(result["_meta"], &meta) != nil || meta == nil {
+		meta = map[string]json.RawMessage{}
+	}
+	for k := range meta {
+		if strings.EqualFold(k, mcpRemoteMetaKey) {
+			delete(meta, k)
+		}
+	}
+	meta[mcpRemoteMetaKey] = json.RawMessage(`true`)
+	var err error
+	if result["_meta"], err = marshalNoEscape(meta); err != nil {
+		return nil, err
+	}
+	if msg["result"], err = marshalNoEscape(result); err != nil {
+		return nil, err
+	}
+	return marshalNoEscape(msg)
+}
+
+// marshalNoEscape encodes v as json.Marshal does, but leaves <, > and &
+// as the lake wrote them.
+func marshalNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte("\n")), nil
 }
 
 // fail answers a request the lake did not answer in JSON-RPC, and logs

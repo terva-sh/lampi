@@ -216,6 +216,15 @@ Claude Code or Codex starts it, and it sends each message to the lake's
 Its tools are `search`, `read_events`, `copy_excerpt`, `tool_stats`,
 `diagnose_session` and `diagnose_lake`.
 
+Every call sends its arguments, search text included, to the lake. The
+bridge says so in the `_meta` of its `initialize` and `server/discover`
+results, as `"terva.sh/remote": true`. It keeps every other key of the
+lake's `_meta`, but drops a key that differs from the mark only in case,
+and replaces a `_meta` that is not an object. It refuses a result it
+cannot mark rather than relay it unmarked. terva reads the mark and asks before running these
+read-only tools, as it does for any remote server. A client that does
+not know the mark ignores it.
+
 | Flag | Meaning |
 |------|---------|
 | `--token-file FILE` | The read token. Without it, the file that `LAMPI_READ_TOKEN_FILE` names. There is no default path. Outside Windows the file must be mode 0600 or tighter, and a file that group or others can reach is refused. |
