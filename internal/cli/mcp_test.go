@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -124,6 +125,16 @@ func TestMCPBridgeServesTheLakeTools(t *testing.T) {
 	}
 	if result, _ := replies["2"]["result"].(map[string]any); len(result["tools"].([]any)) != 14 {
 		t.Errorf("tools/list: %v", replies["2"])
+	}
+	// The help names every tool the lake lists, so a new tool cannot be
+	// left out of it again, as recommend_bays was.
+	if result, _ := replies["2"]["result"].(map[string]any); result != nil {
+		for _, tool := range result["tools"].([]any) {
+			name, _ := tool.(map[string]any)["name"].(string)
+			if !strings.Contains(mcpUsage, name) {
+				t.Errorf("terva-lampi mcp --help does not name %s", name)
+			}
+		}
 	}
 	result, _ := replies["3"]["result"].(map[string]any)
 	content, _ := result["content"].([]any)
@@ -319,6 +330,54 @@ func fakeMCPLake(t *testing.T, h func(w http.ResponseWriter, r *http.Request, id
 		t.Fatal(err)
 	}
 	return srv.URL, token
+}
+
+// A read token file that group or others can reach is refused before
+// anything is sent, and the error names the fix but not the token.
+func TestReadTokenFileMustBePrivate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows has no Unix mode bits")
+	}
+	secret := web.ReadTokenPrefix + "private-mode-token"
+	for _, mode := range []os.FileMode{0o644, 0o640, 0o604, 0o660} {
+		path := filepath.Join(t.TempDir(), "read-token")
+		if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Chmod, because WriteFile's mode passes through the umask.
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		_, err := readReadToken(path)
+		if err == nil || !strings.Contains(err.Error(), "chmod 600") || strings.Contains(err.Error(), secret) {
+			t.Errorf("mode %04o: %v", mode, err)
+		}
+		// The bridge refuses it before it speaks to any lake.
+		var out, errw bytes.Buffer
+		err = Run([]string{"mcp", "--server", "https://lake.example", "--token-file", path}, Env{Stdin: strings.NewReader(""), Stdout: &out, Stderr: &errw, Getenv: func(string) string { return "" }})
+		if err == nil || !strings.Contains(err.Error(), "chmod 600") || out.Len() != 0 {
+			t.Errorf("mcp with mode %04o: %v, stdout %q", mode, err, out.String())
+		}
+	}
+	for _, mode := range []os.FileMode{0o600, 0o400} {
+		path := filepath.Join(t.TempDir(), "read-token")
+		if err := os.WriteFile(path, []byte(secret+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := readReadToken(path); err != nil || got != secret {
+			t.Errorf("mode %04o: %q %v", mode, got, err)
+		}
+	}
+	big := filepath.Join(t.TempDir(), "read-token")
+	if err := os.WriteFile(big, []byte(secret+strings.Repeat(" ", readTokenFileMax)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readReadToken(big); err == nil || !strings.Contains(err.Error(), "larger than") {
+		t.Errorf("oversized file: %v", err)
+	}
 }
 
 func answerMCP(w http.ResponseWriter, id json.RawMessage) {
