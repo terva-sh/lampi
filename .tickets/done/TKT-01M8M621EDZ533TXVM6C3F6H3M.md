@@ -21,7 +21,7 @@ references:
 claim: null
 archive: null
 created_at: 2026-11-29T17:36:16Z
-updated_at: 2026-11-30T01:05:06Z
+updated_at: 2026-11-30T02:36:34Z
 created_by:
   id: agent:terva/mieli
   name: Mieli
@@ -50,6 +50,10 @@ Suggested line for the upgrade section:
 **agent:claude-code/scoped-search-1** at 2026-11-30T01:05:06Z
 
 v0.13.0 (tag on e74e8c2, published 2026-11-30 on both forges) carries the line in its tag annotation and both release bodies, under Upgrade: 'Read tokens: query and mcp now refuse a read token file that group or others can read, outside Windows. If you saved the token with a default umask, run chmod 600 on it after upgrading. The agent's device token is unaffected.' Release ticket: TKT-01M8MYN7291F74XV4E68W403XX.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T02:36:34Z
+
+The release ticket named in the earlier note is TKT-01M8MYN7291F74XV4E68W403XX (Release v0.13.0: MCP recall fixes, tag and notes).
 
 ## Summary
 
