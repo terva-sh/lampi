@@ -37,7 +37,7 @@ func forwardPager(r *http.Request, nextCursor string, shown int) pagerView {
 		q.Set("cursor", nextCursor)
 		p.Next = r.URL.Path + "?" + q.Encode()
 	}
-	if p.First == "" && p.Next == "" {
+	if p.First == "" && p.Next == "" && shown == 0 {
 		return pagerView{}
 	}
 	return p

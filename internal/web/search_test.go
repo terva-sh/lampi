@@ -281,6 +281,22 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 	if i, j := strings.Index(body, "#0<"), strings.Index(body, "#1<"); i < 0 || j < 0 || i > j {
 		t.Fatalf("not in transcript order: %s", body)
 	}
+	// Opened with session_uid, the page leaves the session the same way.
+	w = get(h, "/search?q=needle&session_uid="+uid, cookie)
+	body = w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, `<input type="hidden" name="session" value="`+uid+`">`) || !strings.Contains(body, `href="/search?q=needle">Search all sessions`) {
+		t.Fatalf("session_uid page: %d %s", w.Code, body)
+	}
+	// Everything on one page still says how many hits it holds.
+	if body := get(h, "/search?q=needle&session="+uid, cookie).Body.String(); !strings.Contains(body, "6 shown") || strings.Contains(body, "more available") {
+		t.Fatalf("one page: %s", body)
+	}
+	// A refused session search keeps the session and says so.
+	w = get(h, "/search?q=ab&session="+uid, cookie)
+	body = w.Body.String()
+	if w.Code != 400 || !strings.Contains(body, "This search is within session") || !strings.Contains(body, `name="session" value="`+uid+`"`) {
+		t.Fatalf("refused session search: %d %s", w.Code, body)
+	}
 	if w := get(h, "/search?q=needle&session=no-such-session", cookie); w.Code != 404 {
 		t.Fatalf("unknown session: %d", w.Code)
 	}

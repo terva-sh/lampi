@@ -80,9 +80,13 @@ type SearchRequest struct {
 	// enforces, or 0 for none.
 	deadline int64
 	// afterPos continues a session search after this position, when
-	// afterSet.
+	// afterSet, in generation afterGen.
 	afterPos int64
+	afterGen int64
 	afterSet bool
+	// unordered drops a session search's transcript order, for a probe
+	// that only asks whether a row exists.
+	unordered bool
 }
 
 // narrow resolves req.Scope to the sessions it reads, for searchSQL.
@@ -207,6 +211,9 @@ type searchCursor struct {
 	Filter string `json:"f"`
 	Before int64  `json:"b,omitempty"`
 	After  *int64 `json:"a,omitempty"`
+	// Gen is the session's indexed generation a session cursor was read
+	// in. A position means nothing in another generation.
+	Gen int64 `json:"g,omitempty"`
 }
 
 func (req SearchRequest) fingerprint() string {
@@ -250,6 +257,18 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		// so a caller can tell an unindexed session from no matches.
 		if err := x.reader.inScope(ctx, req.Scope, req.Session); err != nil {
 			return page, err
+		}
+		// A next page continues by position, which holds only within the
+		// generation the cursor was read in.
+		if req.afterSet {
+			var gen int64
+			err := x.db.QueryRowContext(ctx, `SELECT gen FROM indexed WHERE session_uid=?`, req.Session).Scan(&gen)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return page, err
+			}
+			if err != nil || gen != req.afterGen {
+				return page, ErrGenerationChanged
+			}
 		}
 		cov, err := x.scopeCoverage(ctx, []string{req.Session})
 		if err != nil {
@@ -358,7 +377,7 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		c := searchCursor{V: searchCursorVersion, Filter: fp, Before: last.id}
 		if req.Session != "" {
 			pos := last.hit.Position
-			c = searchCursor{V: searchCursorVersion, Filter: fp, After: &pos}
+			c = searchCursor{V: searchCursorVersion, Filter: fp, After: &pos, Gen: last.hit.Generation}
 		}
 		page.NextCursor = x.reader.signBody(c)
 	}
@@ -436,7 +455,7 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 		// match the request's.
 		switch {
 		case req.Session != "" && c.After != nil && *c.After >= 0 && c.Before == 0:
-			req.afterPos, req.afterSet = *c.After, true
+			req.afterPos, req.afterGen, req.afterSet = *c.After, c.Gen, true
 		case req.Session == "" && c.After == nil && c.Before > 0:
 			before = c.Before
 		default:
@@ -501,6 +520,9 @@ func (x *Index) probe(ctx context.Context, req SearchRequest, t queryTerm, live 
 	ctx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
 	req.deadline = scanDeadline(ctx)
+	// Existence needs no order: unsorted, a session probe stops at the
+	// first matches instead of sorting the term's whole doclist.
+	req.unordered = true
 	q, args := searchSQLTerms(req, []queryTerm{t}, -1)
 	rows, err := x.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -600,7 +622,9 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 		// events took a minute or more for a rare term
 		// (TKT-01M3S9TWGZBF1SCKTKTE976ABH). Without text, docs_session
 		// already holds the session in position order.
-		order = "d.pos ASC"
+		if !req.unordered {
+			order = "d.pos ASC"
+		}
 		if match != "" {
 			where = append(where, "+d.session_uid=?")
 		} else {
@@ -630,7 +654,7 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 			args = append(args, likePattern(t.Text))
 		}
 	} else if req.Session != "" {
-		from = `docs d INDEXED BY docs_session`
+		from, order = `docs d INDEXED BY docs_session`, "d.pos ASC"
 	} else {
 		from, key = `docs d`, "d.id"
 		order = key + " DESC"

@@ -271,6 +271,11 @@ func mcpArgs(tool string, args json.RawMessage) (uid string, q url.Values, err e
 		return "", q, err
 	}
 	q, err = mcpQuery(args)
+	// The search route also takes session, but the tool names it
+	// session_uid only, so the audit line always records the session.
+	if tool == "search" && q.Has("session") && err == nil {
+		err = recall.ErrInvalid
+	}
 	// A wrong type is named only when the tool has an argument of that
 	// name: any other name could be anything, and is not echoed.
 	// An unknown name is reported first, whatever else is wrong, so the
@@ -503,6 +508,8 @@ func mcpAuditDetail(i int, uid string, q url.Values) string {
 			v = strconv.Itoa(len(v)) + "B"
 		case k == "cursor":
 			v = "yes"
+		case k == "session_uid" && !auditSafe.MatchString(v):
+			v = "invalid"
 		case len(v) > 256:
 			v = strconv.Itoa(len(v)) + "B"
 		}

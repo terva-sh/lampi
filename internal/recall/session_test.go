@@ -118,3 +118,25 @@ func TestSearchWithinOneSession(t *testing.T) {
 		t.Fatalf("numbered with session: %v, %d cursors, %+v", err, len(nav.Cursors), p.Items)
 	}
 }
+
+// A session cursor holds only within the generation it was read in: a
+// session normalized again between pages answers generation_changed
+// rather than continuing by a position that may now mean another event.
+func TestSessionCursorRefusesANewGeneration(t *testing.T) {
+	s := lake(t)
+	a := ingestAs(t, s, "claude", "regen", "")
+	publish(t, s, a, events(10, func(i int) string { return "needle" }))
+	x := openIndex(t, s)
+	pass(t, x)
+	p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 3})
+	if p.NextCursor == "" {
+		t.Fatal("no cursor")
+	}
+	next := SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 3, Cursor: p.NextCursor}
+	search(t, x, next)
+	publish(t, s, a, events(12, func(i int) string { return "needle again" }))
+	pass(t, x)
+	if _, err := x.Search(t.Context(), next); !errors.Is(err, ErrGenerationChanged) {
+		t.Fatalf("cursor across generations: %v", err)
+	}
+}

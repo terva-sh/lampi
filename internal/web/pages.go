@@ -550,6 +550,21 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Search.Asked = true
+	// From the URL, before parsing, so an error page still says the
+	// search is within one session, keeps it in the form, and links out.
+	d.Search.Session = q.Get("session")
+	if d.Search.Session == "" {
+		d.Search.Session = q.Get("session_uid")
+	}
+	if d.Search.Session != "" {
+		all := url.Values{}
+		for k, vals := range q {
+			if k != "session" && k != "session_uid" && k != "cursor" && len(vals) > 0 && vals[0] != "" {
+				all.Set(k, vals[0])
+			}
+		}
+		d.Search.AllSessions = "/search?" + all.Encode()
+	}
 	req, err := parseSearch(q)
 	if err == nil {
 		ctx, cancel := readContext(r)
@@ -566,16 +581,7 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 				}
 				d.Search.Hits = append(d.Search.Hits, v)
 			}
-			d.Search.Session = req.Session
-			if req.Session != "" {
-				all := url.Values{}
-				for k, vals := range q {
-					if k != "session" && k != "cursor" && len(vals) > 0 && vals[0] != "" {
-						all.Set(k, vals[0])
-					}
-				}
-				d.Search.AllSessions = "/search?" + all.Encode()
-			}
+
 			d.Search.Terms = termViews(page.Terms)
 			if scopeOf(r).All() {
 				d.Search.Coverage = &page.Coverage
