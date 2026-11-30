@@ -29,6 +29,9 @@ func TestParseQuery(t *testing.T) {
 		`foo"bar baz`:        {w(`foo"bar`), w("baz")},
 		`"foo"bar baz`:       {w(`"foo"bar`), w("baz")},
 		`" web view " ok`:    {ph("web view"), w("ok")},
+		`-"go test"ing word`: {{Text: `"go test"ing`, Exclude: true}, w("word")},
+		"no\u00a0such file":  {w("no\u00a0such"), w("file")},
+		"tab\tnew\nline":     {w("tab"), w("new"), w("line")},
 		`"go test"ing x`:     {w(`"go test"ing`), w("x")},
 		`"   " web`:          {w("web")},
 		`a OR b* c:d near`:   {w("a"), w("OR"), w("b*"), w("c:d"), w("near")},
@@ -219,4 +222,74 @@ func TestNumberedShortTermTimeoutIsTooBroad(t *testing.T) {
 	if _, _, err := x.SearchNumbered(ctx, SearchRequest{Scope: catalog.AllBays(), Query: "test -v"}); !errors.Is(err, ErrQueryTooBroad) {
 		t.Errorf("numbered short term: %v", err)
 	}
+}
+
+// The per-row guard ends a scan once its deadline passes, which the
+// driver alone does only on a query's first step.
+func TestScanDeadlineGuardEndsAScan(t *testing.T) {
+	s := lake(t)
+	uid := ingestAs(t, s, "claude", "guard", "")
+	publish(t, s, uid, events(50, func(i int) string { return "common words here" }))
+	x := openIndex(t, s)
+	pass(t, x)
+	terms, _ := parseQuery("common zz")
+	req := SearchRequest{Scope: catalog.AllBays(), Query: "common zz", Limit: 10, deadline: time.Now().Add(-time.Second).UnixNano()}
+	q, args := searchSQLTerms(req, terms, -1)
+	rows, err := x.db.Query(q, args...)
+	if err == nil {
+		for rows.Next() {
+		}
+		err = rows.Err()
+		rows.Close()
+	}
+	if !errors.Is(scanErr(err), context.DeadlineExceeded) || !errors.Is(tooBroadErr(terms, false, scanErr(err)), ErrQueryTooBroad) {
+		t.Fatalf("a scan past its deadline: %v", err)
+	}
+	// Without a deadline the guard is left out and the scan finishes.
+	req.deadline = 0
+	q, args = searchSQLTerms(req, terms, -1)
+	if strings.Contains(q, scanDeadlineFunc) {
+		t.Fatal("a guard with no deadline")
+	}
+	rows, err = x.db.Query(q, args...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	rows.Close()
+	// An excluded short phrase counts as too broad only for the count
+	// scan, which has no LIMIT.
+	excl, _ := parseQuery(`common -"zz"`)
+	if errors.Is(tooBroadErr(excl, false, context.DeadlineExceeded), ErrQueryTooBroad) || !errors.Is(tooBroadErr(excl, true, context.DeadlineExceeded), ErrQueryTooBroad) {
+		t.Fatal("excluded short phrase mapping")
+	}
+}
+
+// A cursor from before queries became terms is refused, not continued
+// under different matching.
+func TestOldSearchCursorIsRefused(t *testing.T) {
+	s := lake(t)
+	uid := ingestAs(t, s, "claude", "cursor", "")
+	publish(t, s, uid, events(3, func(i int) string { return "cursor text" }))
+	x := openIndex(t, s)
+	pass(t, x)
+	req := SearchRequest{Scope: catalog.AllBays(), Query: "cursor text", Limit: 1}
+	fp := req
+	fp.Limit = 1
+	old := x.reader.signBody(searchCursor{V: 1, Filter: fp.fingerprint(), Before: 1 << 40})
+	req.Cursor = old
+	if _, err := x.Search(t.Context(), req); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a version 1 cursor: %v", err)
+	}
+	req.Cursor = ""
+	p := search(t, x, req)
+	req.Cursor = p.NextCursor
+	if p.NextCursor == "" {
+		t.Fatal("no next cursor")
+	}
+	search(t, x, req)
 }

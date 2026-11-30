@@ -19,7 +19,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-09-30T13:59:59Z
-updated_at: 2026-11-30T02:35:49Z
+updated_at: 2026-11-30T02:47:31Z
 created_by:
   id: agent:claude-code/cb0b017c
   name: ""
@@ -131,6 +131,10 @@ A query of several words used to match the exact string. It now matches the word
 **agent:claude-code/scoped-search-1** at 2026-11-30T02:35:49Z
 
 Second review follow-up. This supersedes the earlier note's description of 'matches null'. TermCheck now has a status field: matches, no_match, excluded, short, or unknown, where unknown means the probe did not finish. Probes also apply the DashboardSession visibility check that hits pass, and share a 1 s total budget, with each probe still limited to 20 rows within 300 ms. Other fixes: '"go test"ing' parses as one literal word; query_too_broad wraps the original error and applies only to positive short terms; the dashboard renders query_too_broad as a panel.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T02:47:31Z
+
+Third review follow-up. (1) The modernc SQLite driver interrupts a query on context end only during its first step (stmt.go query defers interruptOnDone), so a later rows.Next could scan past the read deadline. That was pre-existing for every search scan and is worse with LIKE. A non-deterministic SQL function, lampi_before(deadline, d.id), now runs first in WHERE whenever the context has a deadline, and fails the scan once the deadline passes; scanErr maps that to DeadlineExceeded, so query_too_broad surfaces. Each probe uses its own 300 ms deadline. (2) The count scan treats any short term, excluded ones included, as possibly too broad. (3) -"foo"bar excludes the literal word, as documented. (4) Terms split on ASCII whitespace only. (5) Search cursors are version 2, so a pre-upgrade cursor is refused. (6) An unknown term reads 'could not be checked'. Tests: TestScanDeadlineGuardEndsAScan, TestOldSearchCursorIsRefused, and new parser cases.
 
 ## Summary
 

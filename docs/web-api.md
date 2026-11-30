@@ -639,7 +639,7 @@ Text is returned exactly as stored. The web page renders it as plain text.
 | `tool_error` | `true` or `false`, matching the recorded flag. A result whose harness did not record it matches neither. |
 | `raw_type` | Exact harness record type, up to 256 bytes. |
 | `limit` | 1–200, default 50. |
-| `cursor` | Continues from `next_cursor`. It is bound to the other parameters. |
+| `cursor` | Continues from `next_cursor`. It is bound to the other parameters. A cursor issued by a lake from before multi-term queries is refused as `invalid_request`, since it would continue under different matching; search again without it. |
 
 ### Query syntax
 
@@ -652,7 +652,7 @@ Text is returned exactly as stored. The web page renders it as plain text.
 | `-draft`, `-"dry run"` | Leaves out events that hold the word or phrase. A minus excludes only a word of 3 or more characters, or a quoted phrase. |
 | `-v`, `--force` | Literal text: a minus before 1 or 2 characters, or a double dash, is part of the term, so flags stay searchable. |
 
-A term of 3 or more characters uses the trigram index and ignores case in any script. A shorter one, such as `ui` or `-v`, is checked as a substring on the events the longer terms matched, and ignores only ASCII case, so `É` does not match `é`. Space at the edges of a phrase is dropped, and `"foo"bar`, with text after the closing quote, is one literal word. So a query needs at least one positive term of 3 or more characters, and one with only short or excluded terms is refused. A query holds at most 16 terms. When a short term makes the search run out of time, the answer is `503 query_too_broad`, not `read_unavailable`; quote the words into one phrase, such as `"go test -v"`, or add a longer term.
+A term of 3 or more characters uses the trigram index and ignores case in any script. A shorter one, such as `ui` or `-v`, is checked as a substring on the events the longer terms matched, and ignores only ASCII case, so `É` does not match `é`. Terms are separated by ASCII whitespace; a no-break or other Unicode space is part of a term, as it was written. Space at the edges of a phrase is dropped. `"foo"bar`, with text after the closing quote, is one literal word, and `-"foo"bar` excludes that word. So a query needs at least one positive term of 3 or more characters, and one with only short or excluded terms is refused. A query holds at most 16 terms. When a short term makes the search run out of time, the answer is `503 query_too_broad`, not `read_unavailable`; quote the words into one phrase, such as `"go test -v"`, or add a longer term.
 
 `q` may be left out when at least one event filter (`event_type`, `actor`,
 `tool`, `tool_error`, `raw_type`) is set, for questions such as every failed

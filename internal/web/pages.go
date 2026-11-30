@@ -259,7 +259,7 @@ func termViews(checks []recall.TermCheck) []termView {
 		case recall.TermShort:
 			r = "too short to check alone"
 		default:
-			r = "could not be checked in time"
+			r = "could not be checked"
 		}
 		out[i] = termView{Written: w, Result: r}
 	}

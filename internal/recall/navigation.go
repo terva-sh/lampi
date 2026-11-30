@@ -29,6 +29,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	if err := x.narrow(ctx, &scoped); err != nil {
 		return page, catalog.PageNavigation{}, err
 	}
+	scoped.deadline = scanDeadline(ctx)
 	query, args := searchSQL(scoped, -1)
 	query = "SELECT d.id,d.session_uid,i.gen" + query[strings.Index(query, "\n\t\tFROM "):]
 	query = strings.TrimSuffix(query, " LIMIT ?")
@@ -36,7 +37,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	terms, _ := parseQuery(req.Query)
 	rows, err := x.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return page, catalog.PageNavigation{}, tooBroadErr(terms, err)
+		return page, catalog.PageNavigation{}, tooBroadErr(terms, true, scanErr(err))
 	}
 	defer rows.Close()
 	current := map[string]int64{}
@@ -48,7 +49,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		var id, gen int64
 		var uid string
 		if err := rows.Scan(&id, &uid, &gen); err != nil {
-			return page, nav, tooBroadErr(terms, err)
+			return page, nav, tooBroadErr(terms, true, scanErr(err))
 		}
 		live, seen := current[uid]
 		if !seen {
@@ -72,7 +73,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 			continue
 		}
 		if count > 0 && count%req.Limit == 0 {
-			nav.Cursors = append(nav.Cursors, x.reader.signBody(searchCursor{V: 1, Filter: req.fingerprint(), Before: previous}))
+			nav.Cursors = append(nav.Cursors, x.reader.signBody(searchCursor{V: searchCursorVersion, Filter: req.fingerprint(), Before: previous}))
 		}
 		if before > 0 && id >= before {
 			skipped++
@@ -83,7 +84,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		count++
 	}
 	if err := rows.Err(); err != nil {
-		return page, nav, tooBroadErr(terms, err)
+		return page, nav, tooBroadErr(terms, true, scanErr(err))
 	}
 	rows.Close()
 	nav.Current = min(skipped/req.Limit, len(nav.Cursors)-1)

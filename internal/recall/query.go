@@ -2,7 +2,6 @@ package recall
 
 import (
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -23,6 +22,17 @@ type queryTerm struct {
 // checked with a substring test on the rows the long terms matched.
 func (t queryTerm) short() bool {
 	return utf8.RuneCountInString(t.Text) < QueryMinRunes
+}
+
+// querySpace reports whether r separates terms: ASCII whitespace only,
+// so a no-break or other Unicode space pasted inside a message stays
+// literal text, as the index stores it.
+func querySpace(r rune) bool {
+	switch r {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
 }
 
 // parseQuery splits q into terms (TKT-01M3S9TWEKE9REXY3E7176JE2F).
@@ -46,7 +56,7 @@ func parseQuery(q string) ([]queryTerm, error) {
 	var terms []queryTerm
 	rs := []rune(q)
 	for i := 0; i < len(rs); {
-		if unicode.IsSpace(rs[i]) {
+		if querySpace(rs[i]) {
 			i++
 			continue
 		}
@@ -64,8 +74,9 @@ func parseQuery(q string) ([]queryTerm, error) {
 			}
 			// A phrase ends at its closing quote and a space. With more
 			// text after the quote, as in "foo"bar or "go test"ing, the
-			// whole run, quotes and spaces included, is one literal word.
-			if end+1 >= len(rs) || unicode.IsSpace(rs[end+1]) {
+			// whole run, quotes and spaces included, is one literal word;
+			// with a leading minus, -"foo"bar, that word is excluded.
+			if end+1 >= len(rs) || querySpace(rs[end+1]) {
 				phrase = true
 				t.Phrase = true
 				t.Text = strings.TrimSpace(string(rs[i+1 : min(end, len(rs))]))
@@ -74,14 +85,13 @@ func parseQuery(q string) ([]queryTerm, error) {
 					continue
 				}
 			} else {
-				t.Exclude = false
 				i = end + 1
 			}
 		} else {
 			i = start
 		}
 		if !phrase {
-			for i < len(rs) && !unicode.IsSpace(rs[i]) {
+			for i < len(rs) && !querySpace(rs[i]) {
 				i++
 			}
 			word := string(rs[start:i])

@@ -71,6 +71,9 @@ type SearchRequest struct {
 	scopeUIDs string
 	// scopeList is the same uids, for coverage.
 	scopeList []string
+	// deadline is the read deadline in Unix nanoseconds that the query's
+	// per-row guard enforces, or 0 for none.
+	deadline int64
 }
 
 // narrow resolves req.Scope to the sessions it reads, for searchSQL.
@@ -180,6 +183,12 @@ const (
 // ran out of time checking it on every event the other terms matched.
 var ErrQueryTooBroad = errors.New("recall: a short term made the search too broad")
 
+// searchCursorVersion is 2 since queries became terms
+// (TKT-01M3S9TWEKE9REXY3E7176JE2F). A cursor from before then would
+// continue the same query string under different matching, so it is
+// refused rather than honoured.
+const searchCursorVersion = 2
+
 type searchCursor struct {
 	V      int    `json:"v"`
 	Filter string `json:"f"`
@@ -235,7 +244,8 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	}
 	fp := req.fingerprint()
 	terms, _ := parseQuery(req.Query)
-	tooBroad := func(err error) error { return tooBroadErr(terms, err) }
+	tooBroad := func(err error) error { return tooBroadErr(terms, false, scanErr(err)) }
+	req.deadline = scanDeadline(ctx)
 	q, args := searchSQLTerms(req, terms, before)
 	rows, err := x.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -316,7 +326,7 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		}
 	}
 	if more {
-		page.NextCursor = x.reader.signBody(searchCursor{V: 1, Filter: fp, Before: hits[len(hits)-1].id})
+		page.NextCursor = x.reader.signBody(searchCursor{V: searchCursorVersion, Filter: fp, Before: hits[len(hits)-1].id})
 	}
 	// A numbered page reports terms itself, from its own count.
 	if len(page.Items) == 0 && !more && before < 0 && req.ids == nil && len(terms) > 1 {
@@ -329,15 +339,16 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 // ErrQueryTooBroad. A short term is a substring test on every row the
 // long terms matched, which can run out of time where the index alone
 // would not: say so, and how to narrow it, rather than read_unavailable.
-// Only a positive short term is such a test; an excluded short phrase
-// is checked only on rows the others already narrowed. The original
-// error is kept for the log.
-func tooBroadErr(terms []queryTerm, err error) error {
+// On a page with a LIMIT, only a positive short term is such a test: an
+// excluded short phrase is checked only on rows the others matched.
+// counting is a scan with no LIMIT, where an excluded short phrase
+// reads every matched row too. The original error is kept for the log.
+func tooBroadErr(terms []queryTerm, counting bool, err error) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	for _, t := range terms {
-		if t.short() && !t.Exclude {
+		if t.short() && (counting || !t.Exclude) {
 			return fmt.Errorf("%w: %w", ErrQueryTooBroad, err)
 		}
 	}
@@ -370,7 +381,7 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 	if req.Cursor != "" {
 		var c searchCursor
 		body, err := reader.verifySigned(req.Cursor)
-		if err != nil || json.Unmarshal(body, &c) != nil || c.V != 1 || c.Filter != fp || c.Before <= 0 {
+		if err != nil || json.Unmarshal(body, &c) != nil || c.V != searchCursorVersion || c.Filter != fp || c.Before <= 0 {
 			return -1, invalid("cursor")
 		}
 		before = c.Before
@@ -432,6 +443,7 @@ func (x *Index) probe(ctx context.Context, req SearchRequest, t queryTerm, live 
 	}
 	ctx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
+	req.deadline = scanDeadline(ctx)
 	q, args := searchSQLTerms(req, []queryTerm{t}, -1)
 	rows, err := x.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -496,6 +508,12 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 	from, key := `fts JOIN docs d ON d.id=fts.rowid`, "fts.rowid"
 	var where []string
 	var args []any
+	if req.deadline > 0 {
+		// First, so it runs on every row the index yields, before any
+		// slower condition. See scanDeadlineFunc.
+		where = append(where, scanDeadlineFunc+"(?, d.id)")
+		args = append(args, req.deadline)
+	}
 	if req.ids != nil {
 		if len(req.ids) == 0 {
 			where = append(where, "0=1")
