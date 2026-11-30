@@ -674,10 +674,16 @@ indexed first; a session that was re-normalized moves up. Each hit carries:
   shorter ones. `match_len` is 0 when the match could not be placed.
 
 `terms` appears only on a first page with no hits, for a query of two or more
-terms. It lists each term as `{term, phrase, excluded, matches}`, where
-`matches` says whether that term alone finds an event with the same filters
-and scope. It is null for an excluded term, and for one under 3 characters,
-which is not probed alone. Each probe is one `LIMIT 1` query.
+terms. It lists each term as `{term, phrase, excluded, status}`. `status` is:
+
+- `matches` or `no_match`: whether the term alone finds an event a search would
+  show, with the same filters and scope.
+- `excluded`: an excluded term, which is not probed.
+- `short`: a term under 3 characters, which is not probed alone.
+- `unknown`: the probe could not finish, which says nothing about the term.
+
+Each probe reads at most 20 index rows within 300 ms, and all probes stop
+after one second, so the report never fails or much delays the search.
 
 `coverage` is `{ready_sessions, indexed_sessions, behind_sessions,
 failed_sessions, last_reconcile}`. Only sessions whose normalization is ready

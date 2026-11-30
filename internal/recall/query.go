@@ -63,8 +63,8 @@ func parseQuery(q string) ([]queryTerm, error) {
 				end++
 			}
 			// A phrase ends at its closing quote and a space. With more
-			// text after the quote, as in "foo"bar, the whole run is one
-			// literal word.
+			// text after the quote, as in "foo"bar or "go test"ing, the
+			// whole run, quotes and spaces included, is one literal word.
 			if end+1 >= len(rs) || unicode.IsSpace(rs[end+1]) {
 				phrase = true
 				t.Phrase = true
@@ -75,10 +75,12 @@ func parseQuery(q string) ([]queryTerm, error) {
 				}
 			} else {
 				t.Exclude = false
+				i = end + 1
 			}
+		} else {
+			i = start
 		}
 		if !phrase {
-			i = start
 			for i < len(rs) && !unicode.IsSpace(rs[i]) {
 				i++
 			}

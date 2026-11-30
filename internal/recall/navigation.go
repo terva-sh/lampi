@@ -93,7 +93,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	// empty page from no matches; with none at all, report the terms
 	// here, under the narrowed scope.
 	if err == nil && count == 0 && before < 0 {
-		if terms, _ := parseQuery(req.Query); len(terms) > 1 {
+		if len(terms) > 1 {
 			page.Terms = x.probeTerms(ctx, scoped, terms)
 		}
 	}

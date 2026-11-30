@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -154,15 +155,26 @@ type SearchPage struct {
 	Terms []TermCheck `json:"terms,omitempty"`
 }
 
-// TermCheck says whether one query term matches on its own. Matches is
-// null for a term that was not probed: an excluded term, or one too
-// short for the index, which only the other terms can narrow.
+// TermCheck says whether one query term finds an event on its own.
+// Status is one of the TermStatus values.
 type TermCheck struct {
 	Term     string `json:"term"`
 	Phrase   bool   `json:"phrase"`
 	Excluded bool   `json:"excluded"`
-	Matches  *bool  `json:"matches"`
+	Status   string `json:"status"`
 }
+
+// TermCheck statuses. A probe answers matches or no_match. An excluded
+// term and one too short for the index are not probed. unknown is a
+// probe that ran out of its budget or failed, which says nothing about
+// the term.
+const (
+	TermMatches  = "matches"
+	TermNoMatch  = "no_match"
+	TermExcluded = "excluded"
+	TermShort    = "short"
+	TermUnknown  = "unknown"
+)
 
 // ErrQueryTooBroad is a query with a term too short for the index that
 // ran out of time checking it on every event the other terms matched.
@@ -317,13 +329,16 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 // ErrQueryTooBroad. A short term is a substring test on every row the
 // long terms matched, which can run out of time where the index alone
 // would not: say so, and how to narrow it, rather than read_unavailable.
+// Only a positive short term is such a test; an excluded short phrase
+// is checked only on rows the others already narrowed. The original
+// error is kept for the log.
 func tooBroadErr(terms []queryTerm, err error) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	for _, t := range terms {
-		if t.short() {
-			return ErrQueryTooBroad
+		if t.short() && !t.Exclude {
+			return fmt.Errorf("%w: %w", ErrQueryTooBroad, err)
 		}
 	}
 	return err
@@ -371,29 +386,40 @@ func searchSQL(req SearchRequest, before int64) (string, []any) {
 }
 
 // Zero-hit probes: each reads at most probeRows index rows within
-// probeBudget, so a report never costs the search its answer.
+// probeBudget, and all of them together stop at probeTotal, so a report
+// never costs the search its answer or much of its time.
 const (
 	probeRows   = 20
 	probeBudget = 300 * time.Millisecond
+	probeTotal  = time.Second
 )
 
 // probeTerms asks, for each positive long term, whether it finds an
 // event on its own under req's filters and scope, run only when the
-// whole query found nothing. A row counts only when its session is
-// ready at that generation, as a hit must be. It is best effort: a
-// probe that fails or runs out of its budget leaves Matches null, and
-// the search still answers.
+// whole query found nothing. A row counts only when it would be shown
+// as a hit: its session is ready at that generation and inside the
+// scope. It is best effort: a probe that fails or runs out of budget is
+// unknown, and the search still answers.
 func (x *Index) probeTerms(ctx context.Context, req SearchRequest, terms []queryTerm) []TermCheck {
+	ctx, cancel := context.WithTimeout(ctx, probeTotal)
+	defer cancel()
 	out := make([]TermCheck, len(terms))
 	req.Limit = probeRows - 1
 	live := map[string]int64{}
 	for i, t := range terms {
 		out[i] = TermCheck{Term: t.Text, Phrase: t.Phrase, Excluded: t.Exclude}
-		if t.Exclude || t.short() {
-			continue
-		}
-		if found, ok := x.probe(ctx, req, t, live); ok {
-			out[i].Matches = &found
+		switch {
+		case t.Exclude:
+			out[i].Status = TermExcluded
+		case t.short():
+			out[i].Status = TermShort
+		default:
+			out[i].Status = TermUnknown
+			if found, ok := x.probe(ctx, req, t, live); ok && found {
+				out[i].Status = TermMatches
+			} else if ok {
+				out[i].Status = TermNoMatch
+			}
 		}
 	}
 	return out
@@ -401,6 +427,9 @@ func (x *Index) probeTerms(ctx context.Context, req SearchRequest, terms []query
 
 // probe is one term's probe; ok is false when it could not finish.
 func (x *Index) probe(ctx context.Context, req SearchRequest, t queryTerm, live map[string]int64) (found, ok bool) {
+	if ctx.Err() != nil {
+		return false, false
+	}
 	ctx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
 	q, args := searchSQLTerms(req, []queryTerm{t}, -1)
@@ -436,7 +465,15 @@ func (x *Index) probe(ctx context.Context, req SearchRequest, t queryTerm, live 
 			pub, err := x.reader.publication(ctx, r.uid)
 			switch {
 			case err == nil && pub.State == "ready":
-				gen = pub.Gen
+				// As Search does, a session the catalog does not show in
+				// this scope yields no hit.
+				_, err := x.reader.catalog.DashboardSession(ctx, req.Scope, r.uid)
+				switch {
+				case err == nil:
+					gen = pub.Gen
+				case !errors.Is(err, sql.ErrNoRows):
+					return false, false
+				}
 			case err != nil && !errors.Is(err, ErrNotFound):
 				return false, false
 			}

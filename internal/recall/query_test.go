@@ -29,6 +29,7 @@ func TestParseQuery(t *testing.T) {
 		`foo"bar baz`:        {w(`foo"bar`), w("baz")},
 		`"foo"bar baz`:       {w(`"foo"bar`), w("baz")},
 		`" web view " ok`:    {ph("web view"), w("ok")},
+		`"go test"ing x`:     {w(`"go test"ing`), w("x")},
 		`"   " web`:          {w("web")},
 		`a OR b* c:d near`:   {w("a"), w("OR"), w("b*"), w("c:d"), w("near")},
 		"ünïcödé":            {w("ünïcödé")},
@@ -133,7 +134,6 @@ func TestSearchZeroHitsReportTerms(t *testing.T) {
 	publish(t, s, uid, events(3, func(i int) string { return []string{"web page", "zebra crossing", "web view"}[i] }))
 	x := openIndex(t, s)
 	pass(t, x)
-	yes, no := true, false
 	check := func(req SearchRequest, want []TermCheck) {
 		t.Helper()
 		p := search(t, x, req)
@@ -141,10 +141,16 @@ func TestSearchZeroHitsReportTerms(t *testing.T) {
 			t.Errorf("%q: items %d, terms %+v; want %+v", req.Query, len(p.Items), p.Terms, want)
 		}
 	}
-	check(SearchRequest{Scope: catalog.AllBays(), Query: "web zebra"}, []TermCheck{{Term: "web", Matches: &yes}, {Term: "zebra", Matches: &yes}})
-	check(SearchRequest{Scope: catalog.AllBays(), Query: `web "no such" -view zz`}, []TermCheck{{Term: "web", Matches: &yes}, {Term: "no such", Phrase: true, Matches: &no}, {Term: "view", Excluded: true}, {Term: "zz"}})
-	check(SearchRequest{Scope: catalog.AllBays(), Query: "web zebra", EventType: "tool_call"}, []TermCheck{{Term: "web", Matches: &no}, {Term: "zebra", Matches: &no}})
-	check(SearchRequest{Scope: catalog.Scope{}, Query: "web zebra"}, []TermCheck{{Term: "web", Matches: &no}, {Term: "zebra", Matches: &no}})
+	check(SearchRequest{Scope: catalog.AllBays(), Query: "web zebra"}, []TermCheck{{Term: "web", Status: TermMatches}, {Term: "zebra", Status: TermMatches}})
+	check(SearchRequest{Scope: catalog.AllBays(), Query: `web "no such" -view zz`}, []TermCheck{{Term: "web", Status: TermMatches}, {Term: "no such", Phrase: true, Status: TermNoMatch}, {Term: "view", Excluded: true, Status: TermExcluded}, {Term: "zz", Status: TermShort}})
+	check(SearchRequest{Scope: catalog.AllBays(), Query: "web zebra", EventType: "tool_call"}, []TermCheck{{Term: "web", Status: TermNoMatch}, {Term: "zebra", Status: TermNoMatch}})
+	check(SearchRequest{Scope: catalog.Scope{}, Query: "web zebra"}, []TermCheck{{Term: "web", Status: TermNoMatch}, {Term: "zebra", Status: TermNoMatch}})
+	// A probe out of budget is unknown, never a guess.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if got := x.probeTerms(ctx, SearchRequest{Scope: catalog.AllBays()}, []queryTerm{{Text: "web"}}); got[0].Status != TermUnknown {
+		t.Errorf("a probe without time: %+v", got)
+	}
 	// One term needs no report, and a query with hits gets none.
 	check(SearchRequest{Scope: catalog.AllBays(), Query: "nothing"}, nil)
 	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "web view"}); len(p.Items) != 1 || p.Terms != nil {
@@ -168,6 +174,10 @@ func TestSearchShortTermTimeoutIsTooBroad(t *testing.T) {
 	if _, err := x.Search(ctx, SearchRequest{Scope: catalog.AllBays(), Query: "test"}); errors.Is(err, ErrQueryTooBroad) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("long term: %v", err)
 	}
+	// An excluded short phrase only narrows rows already matched.
+	if _, err := x.Search(ctx, SearchRequest{Scope: catalog.AllBays(), Query: `test -"xy"`}); errors.Is(err, ErrQueryTooBroad) {
+		t.Errorf("excluded short phrase: %v", err)
+	}
 }
 
 // The zero-hit report counts only rows a search would show: a term
@@ -185,8 +195,7 @@ func TestZeroHitTermsIgnoreStaleRows(t *testing.T) {
 	// A new generation, not yet indexed: the index still holds the old
 	// rows, which every read drops.
 	publish(t, s, uid, events(1, func(int) string { return "gamma only" }))
-	no := false
-	want := []TermCheck{{Term: "alpha", Matches: &no}, {Term: "beta", Matches: &no}}
+	want := []TermCheck{{Term: "alpha", Status: TermNoMatch}, {Term: "beta", Status: TermNoMatch}}
 	p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "alpha beta"})
 	if len(p.Items) != 0 || p.NextCursor != "" || !reflect.DeepEqual(p.Terms, want) {
 		t.Fatalf("stale rows: items %d, terms %+v", len(p.Items), p.Terms)

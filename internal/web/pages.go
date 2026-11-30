@@ -220,8 +220,10 @@ type searchView struct {
 	Enabled bool
 	Asked   bool
 	Invalid bool
-	Form    url.Values
-	Hits    []hitView
+	// TooBroad is a search a short term made run out of time.
+	TooBroad bool
+	Form     url.Values
+	Hits     []hitView
 	// Terms says, after a search of several terms found nothing, which
 	// terms match on their own.
 	Terms []termView
@@ -246,16 +248,18 @@ func termViews(checks []recall.TermCheck) []termView {
 		if c.Excluded {
 			w = "-" + w
 		}
-		r := "not checked"
-		switch {
-		case c.Excluded:
-			r = "excluded, not checked"
-		case c.Matches == nil:
-			r = "too short to check alone"
-		case *c.Matches:
+		var r string
+		switch c.Status {
+		case recall.TermMatches:
 			r = "matches on its own"
-		default:
+		case recall.TermNoMatch:
 			r = "no match on its own"
+		case recall.TermExcluded:
+			r = "excluded, not checked"
+		case recall.TermShort:
+			r = "too short to check alone"
+		default:
+			r = "could not be checked in time"
 		}
 		out[i] = termView{Written: w, Result: r}
 	}
@@ -552,6 +556,11 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, recall.ErrInvalid) {
 		d.Search.Invalid = true
 		renderStatus(w, r, d, http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, recall.ErrQueryTooBroad) {
+		d.Search.TooBroad = true
+		renderStatus(w, r, d, http.StatusServiceUnavailable)
 		return
 	}
 	pageError(w, r, err)
