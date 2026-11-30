@@ -19,7 +19,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-09-30T13:59:59Z
-updated_at: 2026-11-30T02:29:13Z
+updated_at: 2026-11-30T02:35:49Z
 created_by:
   id: agent:claude-code/cb0b017c
   name: ""
@@ -127,6 +127,10 @@ A query of several words used to match the exact string. It now matches the word
 - The page test covers the per-term list and the hint.
 - Plan assertions cover the new forms.
 - `go vet`, `gofmt` and `go test ./...` pass except `internal/upload` `TestAttemptRecordsTheLastError` (TKT-01M8MB5BCKS3SSRA96R8WQQXPR).
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T02:35:49Z
+
+Second review follow-up. This supersedes the earlier note's description of 'matches null'. TermCheck now has a status field: matches, no_match, excluded, short, or unknown, where unknown means the probe did not finish. Probes also apply the DashboardSession visibility check that hits pass, and share a 1 s total budget, with each probe still limited to 20 rows within 300 ms. Other fixes: '"go test"ing' parses as one literal word; query_too_broad wraps the original error and applies only to positive short terms; the dashboard renders query_too_broad as a panel.
 
 ## Summary
 
