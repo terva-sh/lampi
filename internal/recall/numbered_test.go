@@ -68,3 +68,30 @@ func TestNumberedSearchFallsBackToForwardPaging(t *testing.T) {
 		t.Fatalf("deep cursor: %v, %d items, %d cursors", err, len(p2.Items), len(nav.Cursors))
 	}
 }
+
+// A page opened from a numbered link whose count then runs out of time
+// is marked deep too, so the page after it skips the count.
+func TestNumberedCursorPageStaysDeep(t *testing.T) {
+	s := lake(t)
+	uid := ingestAs(t, s, "claude", "deep-cursor", "")
+	publish(t, s, uid, events(80, func(i int) string { return fmt.Sprint("needle ", i) }))
+	x := openIndex(t, s)
+	pass(t, x)
+	withCountBudget(t, time.Minute)
+	req := SearchRequest{Scope: catalog.AllBays(), Query: "needle", Limit: 10}
+	_, nav, err := x.SearchNumbered(t.Context(), req)
+	if err != nil || len(nav.Cursors) < 3 {
+		t.Fatalf("numbered: %v, %d cursors", err, len(nav.Cursors))
+	}
+	countBudget = time.Nanosecond
+	req.Cursor = nav.Cursors[1]
+	p, nav, err := x.SearchNumbered(t.Context(), req)
+	if err != nil || len(nav.Cursors) != 0 || p.NextCursor == "" {
+		t.Fatalf("page 2 out of budget: %v, %d cursors", err, len(nav.Cursors))
+	}
+	countBudget = time.Minute
+	req.Cursor = p.NextCursor
+	if _, nav, err := x.SearchNumbered(t.Context(), req); err != nil || len(nav.Cursors) != 0 {
+		t.Fatalf("page 3 counted again: %v, %d cursors", err, len(nav.Cursors))
+	}
+}

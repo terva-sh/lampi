@@ -61,9 +61,21 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	query = strings.TrimSuffix(query, " LIMIT ?")
 	args = args[:len(args)-1]
 	terms, _ := parseQuery(req.Query)
-	// outOfBudget is the count's own deadline, not the request's.
+	// outOfBudget is the count's own deadline, not the request's. It is
+	// judged from the contexts, not the error, since a lookup the driver
+	// interrupts can fail with an error that wraps no deadline, and from
+	// the request's deadline itself, since the guard can trip a moment
+	// before the request's context is marked done.
+	parentLeft := func() bool {
+		if ctx.Err() != nil {
+			return false
+		}
+		d, ok := ctx.Deadline()
+		return !ok || time.Until(d) > 0
+	}
 	outOfBudget := func(err error) bool {
-		return errors.Is(scanErr(err), context.DeadlineExceeded) && ctx.Err() == nil
+		spent := countCtx.Err() != nil || errors.Is(scanErr(err), context.DeadlineExceeded)
+		return spent && parentLeft()
 	}
 	rows, err := x.db.QueryContext(countCtx, query, args...)
 	if err != nil {
@@ -78,10 +90,29 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	ids := make([]int64, 0, req.Limit)
 	count, skipped := 0, 0
 	previous := int64(0)
+	// windowDone is a requested page filled and its window counted: the
+	// numbers are known, and only whether more follow is not.
+	windowDone := func() bool {
+		return len(ids) == req.Limit+1 && count >= skipped+(numberedAhead+1)*req.Limit
+	}
+	// spentAfterWindow ends the count with its numbers when the budget
+	// runs out on hidden rows past a counted window.
+	spentAfterWindow := func(err error) bool {
+		if outOfBudget(err) && windowDone() {
+			nav.More = true
+			return true
+		}
+		return false
+	}
+	scanFailed := false
 	for rows.Next() {
 		var id, gen int64
 		var uid string
 		if err := rows.Scan(&id, &uid, &gen); err != nil {
+			if spentAfterWindow(err) {
+				scanFailed = true
+				break
+			}
 			if outOfBudget(err) {
 				return forward()
 			}
@@ -91,6 +122,10 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		if !seen {
 			pub, err := x.reader.publication(countCtx, uid)
 			if err != nil && !errors.Is(err, ErrNotFound) {
+				if spentAfterWindow(err) {
+					scanFailed = true
+					break
+				}
 				if outOfBudget(err) {
 					return forward()
 				}
@@ -100,6 +135,10 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 			if err == nil && pub.State == "ready" {
 				ok, err := x.reader.catalog.SessionInScope(countCtx, req.Scope, uid)
 				if err != nil {
+					if spentAfterWindow(err) {
+						scanFailed = true
+						break
+					}
 					if outOfBudget(err) {
 						return forward()
 					}
@@ -115,7 +154,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 			continue
 		}
 		// A visible hit past the counted window: more pages follow.
-		if len(ids) == req.Limit+1 && count >= skipped+(numberedAhead+1)*req.Limit {
+		if windowDone() {
 			nav.More = true
 			break
 		}
@@ -130,11 +169,13 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		previous = id
 		count++
 	}
-	if err := rows.Err(); err != nil {
-		if outOfBudget(err) {
-			return forward()
+	if err := rows.Err(); err != nil && !scanFailed {
+		if !spentAfterWindow(err) {
+			if outOfBudget(err) {
+				return forward()
+			}
+			return page, nav, tooBroadErr(terms, scanErr(err))
 		}
-		return page, nav, tooBroadErr(terms, scanErr(err))
 	}
 	rows.Close()
 	nav.Current = min(skipped/req.Limit, len(nav.Cursors)-1)

@@ -546,7 +546,9 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 		case req.Session != "" && c.After != nil && *c.After >= 0 && c.Before == 0:
 			req.afterPos, req.afterGen, req.afterSet = *c.After, c.Gen, true
 		case req.Session == "" && c.After == nil && c.Before > 0:
-			before, req.deep = c.Before, c.Deep
+			// A request already marked deep stays deep; the dashboard sets
+			// it before re-reading a page whose count ran out of time.
+			before, req.deep = c.Before, req.deep || c.Deep
 		default:
 			return -1, invalid("cursor")
 		}

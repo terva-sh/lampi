@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T04:13:42Z
-updated_at: 2026-11-30T05:59:03Z
+updated_at: 2026-11-30T06:04:47Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -55,6 +55,10 @@ Implemented on fix/numbered-search-count. TestNumberedSearchCountsABoundedWindow
 **agent:claude-code/scoped-search-1** at 2026-11-30T05:59:03Z
 
 Review follow-up. This supersedes the earlier plan's 'count for countBudget, then set More'. The count now runs under its own 1 s deadline, enforced inside the query by the per-row scan guard, so one long SQLite step cannot overrun it, and a sparse page that never fills cannot scan every match. Page numbers appear only when they are deterministic: the window was counted, or the list ended. More is set only after a further visible hit. When the budget runs out first, the page is read by its cursor with a forward pager (First and Next only), and its next cursor is marked deep, so later pages skip the count instead of paying the second again. Tests use a fixed large budget, except the fallback test.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T06:04:47Z
+
+Second review follow-up. First, validation no longer clears a request's deep mark, so a page from a numbered link whose count runs out of time hands on a deep cursor; TestNumberedCursorPageStaysDeep covers it. Second, a budget that runs out on hidden rows after the window was counted keeps the numbers and sets More, instead of falling back. Third, whether the count's budget is spent is judged from its own context and the request's deadline, not from the error, so a lookup the driver interrupts with a non-deadline error still falls back. The case of hidden rows past a counted window has no deterministic test; it needs the budget to expire between two rows.
 
 ## Summary
 
