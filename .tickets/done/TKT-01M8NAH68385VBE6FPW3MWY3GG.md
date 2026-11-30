@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T04:13:42Z
-updated_at: 2026-11-30T06:11:25Z
+updated_at: 2026-11-30T06:22:00Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -63,6 +63,10 @@ Second review follow-up. First, validation no longer clears a request's deep mar
 **agent:claude-code/scoped-search-1** at 2026-11-30T06:11:25Z
 
 Third review: nothing blocking. Fixed from its minor findings: a page the count already filled keeps its collected visible hits when the budget runs out, instead of re-reading raw rows that may be hidden; the fallback runs only with more than half the count's budget left on the request, otherwise the original error is reported; when more pages follow, the pager no longer pins the last counted page as the end and puts a gap after it; recall.SetCountBudget lets the web test pin the budget. Kept on purpose: 'more available' when the budget runs out on hidden rows after a counted window, since more may follow and the count cannot tell. Pre-existing and left for later: page numbers drift by the number of hits indexed between two requests, because Current is derived from the skipped count.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T06:22:00Z
+
+Fourth review follow-up. A page read by cursor after the count gives up now keeps reading up to three cursor pages until it holds a full page of visible hits (forwardPage; TestForwardPageFillsPastHiddenRows), so stale rows do not leave it short or empty. Only a deadline, a cancellation or the driver's interrupt counts as the budget spent, so other errors surface. The fallback needs 100 ms of request time left, not half the budget. The budget is atomic, so SetCountBudget cannot race a request. By design: a deep mark persists until First. Pre-existing and noted for later: page numbers drift when hits are indexed between requests, and narrow() runs on the request's own budget.
 
 ## Summary
 

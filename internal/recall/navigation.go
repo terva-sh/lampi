@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"terva.sh/lampi/internal/catalog"
@@ -48,8 +49,10 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		// collected, rather than re-reading raw rows that may be hidden.
 		if len(ids) == req.Limit+1 {
 			req.ids = ids
+			page, err := x.Search(ctx, req)
+			return page, catalog.PageNavigation{}, err
 		}
-		page, err := x.Search(ctx, req)
+		page, err := x.forwardPage(ctx, req)
 		return page, catalog.PageNavigation{}, err
 	}
 	if req.deep {
@@ -59,7 +62,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	if err := x.narrow(ctx, &scoped); err != nil {
 		return page, catalog.PageNavigation{}, err
 	}
-	countCtx, cancel := context.WithTimeout(ctx, countBudget)
+	countCtx, cancel := context.WithTimeout(ctx, countBudgetNow())
 	defer cancel()
 	scoped.deadline = scanDeadline(countCtx)
 	query, args := searchSQL(scoped, -1)
@@ -72,18 +75,21 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	// interrupts can fail with an error that wraps no deadline, and from
 	// the request's deadline itself, since the guard can trip a moment
 	// before the request's context is marked done.
-	// A fallback needs time of its own to read the page; with less left
-	// than half the count's budget, report the error instead.
+	// A fallback needs a little time of its own to read the page.
 	parentLeft := func() bool {
 		if ctx.Err() != nil {
 			return false
 		}
 		d, ok := ctx.Deadline()
-		return !ok || time.Until(d) > countBudget/2
+		return !ok || time.Until(d) > fallbackMargin
 	}
+	// Only a deadline, a cancellation or the driver's interrupt counts as
+	// the budget spent; any other error is a real failure and surfaces.
 	outOfBudget := func(err error) bool {
-		spent := countCtx.Err() != nil || errors.Is(scanErr(err), context.DeadlineExceeded)
-		return spent && parentLeft()
+		err = scanErr(err)
+		timeout := errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) ||
+			(countCtx.Err() != nil && strings.Contains(err.Error(), "interrupt"))
+		return timeout && parentLeft()
 	}
 	rows, err := x.db.QueryContext(countCtx, query, args...)
 	if err != nil {
@@ -204,16 +210,52 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 // says more follow instead.
 const numberedAhead = 10
 
-// countBudget is a variable so tests can pin it; SetCountBudget sets it.
-var countBudget = time.Second
+// countBudgetNS is how long a numbered search may count its pages, in
+// nanoseconds; tests pin it with SetCountBudget.
+var countBudgetNS atomic.Int64
+
+func init() { countBudgetNS.Store(int64(time.Second)) }
+
+func countBudgetNow() time.Duration { return time.Duration(countBudgetNS.Load()) }
+
+// fallbackMargin is the least request time a page read by cursor needs
+// after the count gave up.
+const fallbackMargin = 100 * time.Millisecond
+
+// forwardTries bounds how many cursor pages a fallback page reads to fill
+// itself with visible hits.
+const forwardTries = 3
 
 // SetCountBudget sets how long a numbered search may count its pages and
 // returns a function that restores the previous budget. It exists for
 // tests outside this package that must not depend on the clock.
 func SetCountBudget(d time.Duration) (restore func()) {
-	old := countBudget
-	countBudget = d
-	return func() { countBudget = old }
+	old := countBudgetNS.Swap(int64(d))
+	return func() { countBudgetNS.Store(old) }
+}
+
+// forwardPage reads a page by cursor alone, as the API does, but keeps
+// reading up to forwardTries cursor pages until it holds a full page of
+// visible hits, since each read drops hidden rows after its LIMIT.
+func (x *Index) forwardPage(ctx context.Context, req SearchRequest) (SearchPage, error) {
+	page, err := x.Search(ctx, req)
+	for tries := 1; err == nil && tries < forwardTries && len(page.Items) < req.Limit && page.NextCursor != ""; tries++ {
+		next := req
+		next.Cursor = page.NextCursor
+		more, err2 := x.Search(ctx, next)
+		if err2 != nil {
+			break
+		}
+		room := req.Limit - len(page.Items)
+		if len(more.Items) > room {
+			// A cut page continues from the last hit kept: its id is not
+			// in the hit, so re-read from the kept page's cursor instead.
+			break
+		}
+		page.Items = append(page.Items, more.Items...)
+		page.NextCursor = more.NextCursor
+	}
+	return page, err
 }
 
 // EventNavigation finds actual page boundaries, including the byte limit.
