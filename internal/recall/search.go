@@ -148,7 +148,25 @@ type SearchPage struct {
 	NextCursor string   `json:"next_cursor"`
 	AsOf       string   `json:"as_of"`
 	Coverage   Coverage `json:"coverage"`
+	// Terms is set only on a first page with no hits from a query of
+	// two or more terms: whether each term matches on its own, with the
+	// same filters and scope, so a caller can see which one to drop.
+	Terms []TermCheck `json:"terms,omitempty"`
 }
+
+// TermCheck says whether one query term matches on its own. Matches is
+// null for a term that was not probed: an excluded term, or one too
+// short for the index, which only the other terms can narrow.
+type TermCheck struct {
+	Term     string `json:"term"`
+	Phrase   bool   `json:"phrase"`
+	Excluded bool   `json:"excluded"`
+	Matches  *bool  `json:"matches"`
+}
+
+// ErrQueryTooBroad is a query with a term too short for the index that
+// ran out of time checking it on every event the other terms matched.
+var ErrQueryTooBroad = errors.New("recall: a short term made the search too broad")
 
 type searchCursor struct {
 	V      int    `json:"v"`
@@ -163,16 +181,11 @@ func (req SearchRequest) fingerprint() string {
 	return base64.RawURLEncoding.EncodeToString(sum[:12])
 }
 
-// ValidateQuery reports whether q is a searchable literal. Its error
-// names q.
+// ValidateQuery reports whether q is a searchable query, as parseQuery
+// reads it. Its error names q.
 func ValidateQuery(q string) error {
-	if len(q) > QueryMaxBytes || !utf8.ValidString(q) || strings.ContainsRune(q, 0) {
-		return invalid("q")
-	}
-	if utf8.RuneCountInString(strings.TrimSpace(q)) < QueryMinRunes {
-		return invalid("q")
-	}
-	return nil
+	_, err := parseQuery(q)
+	return err
 }
 
 // ftsLiteral quotes q as one FTS5 string: every character inside the
@@ -209,10 +222,12 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		page.Coverage = cov
 	}
 	fp := req.fingerprint()
-	q, args := searchSQL(req, before)
+	terms, _ := parseQuery(req.Query)
+	tooBroad := func(err error) error { return tooBroadErr(terms, err) }
+	q, args := searchSQLTerms(req, terms, before)
 	rows, err := x.db.QueryContext(ctx, q, args...)
 	if err != nil {
-		return page, err
+		return page, tooBroad(err)
 	}
 	type found struct {
 		id  int64
@@ -228,7 +243,7 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		h := &f.hit
 		if err := rows.Scan(&f.id, &h.SessionUID, &h.Generation, &h.Position, &h.Harness, &h.ProjectID, &h.EventType, &h.Actor, &tool, &toolErr, &rec, &content); err != nil {
 			rows.Close()
-			return page, err
+			return page, tooBroad(err)
 		}
 		if tool.Valid {
 			h.ToolName = &tool.String
@@ -240,14 +255,14 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 			s := time.Unix(0, rec.Int64).UTC().Format(time.RFC3339Nano)
 			h.RecordedAt = &s
 		}
-		h.Snippet, h.MatchStart, h.MatchLen = snippet(content.String, req.Query)
+		h.Snippet, h.MatchStart, h.MatchLen = snippetTerms(content.String, terms)
 		h.Link = EventLink(h.SessionUID, h.Generation, h.Position)
 		hits = append(hits, f)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
-		return page, err
+		return page, tooBroad(err)
 	}
 	more := len(hits) > req.Limit
 	if more {
@@ -291,7 +306,27 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	if more {
 		page.NextCursor = x.reader.signBody(searchCursor{V: 1, Filter: fp, Before: hits[len(hits)-1].id})
 	}
+	// A numbered page reports terms itself, from its own count.
+	if len(page.Items) == 0 && !more && before < 0 && req.ids == nil && len(terms) > 1 {
+		page.Terms = x.probeTerms(ctx, req, terms)
+	}
 	return page, nil
+}
+
+// tooBroadErr turns a timeout of a query with a short term into
+// ErrQueryTooBroad. A short term is a substring test on every row the
+// long terms matched, which can run out of time where the index alone
+// would not: say so, and how to narrow it, rather than read_unavailable.
+func tooBroadErr(terms []queryTerm, err error) error {
+	if !errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	for _, t := range terms {
+		if t.short() {
+			return ErrQueryTooBroad
+		}
+	}
+	return err
 }
 
 func (req *SearchRequest) validate(reader *Reader) (int64, error) {
@@ -331,6 +366,93 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 // searchSQL builds the page query. It is separate so tests can check
 // its plan.
 func searchSQL(req SearchRequest, before int64) (string, []any) {
+	terms, _ := parseQuery(req.Query)
+	return searchSQLTerms(req, terms, before)
+}
+
+// Zero-hit probes: each reads at most probeRows index rows within
+// probeBudget, so a report never costs the search its answer.
+const (
+	probeRows   = 20
+	probeBudget = 300 * time.Millisecond
+)
+
+// probeTerms asks, for each positive long term, whether it finds an
+// event on its own under req's filters and scope, run only when the
+// whole query found nothing. A row counts only when its session is
+// ready at that generation, as a hit must be. It is best effort: a
+// probe that fails or runs out of its budget leaves Matches null, and
+// the search still answers.
+func (x *Index) probeTerms(ctx context.Context, req SearchRequest, terms []queryTerm) []TermCheck {
+	out := make([]TermCheck, len(terms))
+	req.Limit = probeRows - 1
+	live := map[string]int64{}
+	for i, t := range terms {
+		out[i] = TermCheck{Term: t.Text, Phrase: t.Phrase, Excluded: t.Exclude}
+		if t.Exclude || t.short() {
+			continue
+		}
+		if found, ok := x.probe(ctx, req, t, live); ok {
+			out[i].Matches = &found
+		}
+	}
+	return out
+}
+
+// probe is one term's probe; ok is false when it could not finish.
+func (x *Index) probe(ctx context.Context, req SearchRequest, t queryTerm, live map[string]int64) (found, ok bool) {
+	ctx, cancel := context.WithTimeout(ctx, probeBudget)
+	defer cancel()
+	q, args := searchSQLTerms(req, []queryTerm{t}, -1)
+	rows, err := x.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return false, false
+	}
+	type row struct {
+		uid string
+		gen int64
+	}
+	var seen []row
+	for rows.Next() {
+		var r row
+		var id, pos, rec sql.NullInt64
+		var s1, s2, s3, s4, tool, content sql.NullString
+		var toolErr sql.NullBool
+		if rows.Scan(&id, &r.uid, &r.gen, &pos, &s1, &s2, &s3, &s4, &tool, &toolErr, &rec, &content) != nil {
+			rows.Close()
+			return false, false
+		}
+		seen = append(seen, r)
+	}
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return false, false
+	}
+	for _, r := range seen {
+		gen, checked := live[r.uid]
+		if !checked {
+			gen = -1
+			pub, err := x.reader.publication(ctx, r.uid)
+			switch {
+			case err == nil && pub.State == "ready":
+				gen = pub.Gen
+			case err != nil && !errors.Is(err, ErrNotFound):
+				return false, false
+			}
+			live[r.uid] = gen
+		}
+		if gen == r.gen {
+			return true, true
+		}
+	}
+	// None of the first rows is live. More rows may be, past the probe's
+	// reach, so say so only when the probe read them all.
+	return false, len(seen) < probeRows
+}
+
+// searchSQLTerms is searchSQL for the terms parsed from req.Query.
+func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string, []any) {
 	// With text, FTS5 walks its rowids newest first. Without, the docs
 	// primary key does, through an event filter's index.
 	// The key must be the table SQLite walks, or it sorts every match.
@@ -355,9 +477,23 @@ func searchSQL(req SearchRequest, before int64) (string, []any) {
 		where = append(where, "+d.session_uid IN (SELECT value FROM json_each(?))")
 		args = append(args, req.scopeUIDs)
 	}
-	if req.Query != "" {
+	if match := ftsMatch(terms); match != "" {
 		where = append(where, "fts MATCH ?")
-		args = append(args, ftsLiteral(req.Query))
+		args = append(args, match)
+		// A term the trigram index cannot match is a substring test on
+		// the rows it did. LIKE folds ASCII case only, which is what a
+		// one- or two-character term usually is.
+		for _, t := range terms {
+			if !t.short() {
+				continue
+			}
+			op := "LIKE"
+			if t.Exclude {
+				op = "NOT LIKE"
+			}
+			where = append(where, "d.content "+op+" ? ESCAPE '\\'")
+			args = append(args, likePattern(t.Text))
+		}
 	} else {
 		from, key = `docs d`, "d.id"
 	}
@@ -408,6 +544,24 @@ func validHarness(h string) bool {
 		return true
 	}
 	return false
+}
+
+// snippetTerms is snippet around the first positive term that content
+// holds, trying the long terms before the short ones, since a short
+// term often occurs by chance. With none placed, it is the start of
+// content with no match marked.
+func snippetTerms(content string, terms []queryTerm) (string, int, int) {
+	for _, long := range []bool{true, false} {
+		for _, t := range terms {
+			if t.Exclude || t.short() == long {
+				continue
+			}
+			if start, _ := foldIndex(content, t.Text); start >= 0 {
+				return snippet(content, t.Text)
+			}
+		}
+	}
+	return snippet(content, "")
 }
 
 // snippet cuts plain text around the first case-insensitive occurrence

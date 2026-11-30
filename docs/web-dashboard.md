@@ -222,8 +222,11 @@ transcript still renders. The panel holds no transcript text.
 [Session diagnosis](web-api.md#session-diagnosis) describes the codes and the
 JSON form.
 
-`/search` finds literal text in every indexed transcript: `git push --force`,
-a path or an error message matches as written, ignoring case. Filters narrow by
+`/search` finds events that hold every word of the query, in any order and
+ignoring case. `"quote"` an exact phrase, and put `-` before a word or phrase to
+leave it out; each word is literal text, so a path, a flag or an error message
+matches as written. With no hits, the page says which words match on their own.
+[Query syntax](web-api.md#query-syntax) has the rules. Filters narrow by
 harness, project and recorded date. Each result names its session and event and
 links straight to that event in the transcript. The page states how many ready
 sessions the index covers. Raw blobs and export are absent.

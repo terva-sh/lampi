@@ -33,9 +33,10 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	query = "SELECT d.id,d.session_uid,i.gen" + query[strings.Index(query, "\n\t\tFROM "):]
 	query = strings.TrimSuffix(query, " LIMIT ?")
 	args = args[:len(args)-1]
+	terms, _ := parseQuery(req.Query)
 	rows, err := x.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return page, catalog.PageNavigation{}, err
+		return page, catalog.PageNavigation{}, tooBroadErr(terms, err)
 	}
 	defer rows.Close()
 	current := map[string]int64{}
@@ -47,7 +48,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		var id, gen int64
 		var uid string
 		if err := rows.Scan(&id, &uid, &gen); err != nil {
-			return page, nav, err
+			return page, nav, tooBroadErr(terms, err)
 		}
 		live, seen := current[uid]
 		if !seen {
@@ -82,12 +83,20 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		count++
 	}
 	if err := rows.Err(); err != nil {
-		return page, nav, err
+		return page, nav, tooBroadErr(terms, err)
 	}
 	rows.Close()
 	nav.Current = min(skipped/req.Limit, len(nav.Cursors)-1)
 	req.ids = ids
 	page, err = x.Search(ctx, req)
+	// The ids already hold only visible hits, so Search cannot tell an
+	// empty page from no matches; with none at all, report the terms
+	// here, under the narrowed scope.
+	if err == nil && count == 0 && before < 0 {
+		if terms, _ := parseQuery(req.Query); len(terms) > 1 {
+			page.Terms = x.probeTerms(ctx, scoped, terms)
+		}
+	}
 	return page, nav, err
 }
 

@@ -172,6 +172,9 @@ func failure(err error) (int, map[string]string) {
 		status, code = 400, "invalid_filters_or_cursor"
 	case errors.Is(err, sql.ErrNoRows):
 		status, code = 404, "not_found"
+	case errors.Is(err, recall.ErrQueryTooBroad):
+		// Before read_unavailable: the fix is in the query, not a retry.
+		status, code = 503, "query_too_broad"
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 		status, code = 503, "read_unavailable"
 	case errors.Is(err, errToolRate):

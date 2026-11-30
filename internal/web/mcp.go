@@ -52,7 +52,7 @@ const mcpInstructions = "Recall past agent sessions stored in this lampi lake, f
 	"Use recommend_bays with explicit user mappings for advisory destination suggestions; no purpose is guessed. " +
 	"Use select_sessions to freeze exact cohorts and preview_bay_migration for read-only add/move plans; preview_bay_rule checks future routing separately. Plans grant no write authority. " +
 	"Use list_bays, list_projects and list_sessions to discover reachable metadata, and get_session to inspect routing evidence without searching transcript text. " +
-	"Start with search, by literal text, by filters such as event_type, tool and time, or both. " +
+	"Start with search, by words, quoted phrases and -exclusions, by filters such as event_type, tool and time, or both. " +
 	"Read around a hit with read_events, from a few positions before the hit's position. " +
 	"Use copy_excerpt for a span as plain text to paste into a new session. " +
 	"tool_stats counts tool calls, result sizes, errors and latency per tool or per origin, and lists the largest blocks. " +
@@ -448,6 +448,7 @@ var mcpHints = map[string]string{
 	"generation_changed":        "The session was normalized again after gen or the cursor was read. Call again without gen and cursor.",
 	"transcript_unavailable":    "The session has no readable normalized transcript; state says why.",
 	"search_unavailable":        "This lake has no search index.",
+	"query_too_broad":           "A term under 3 characters is checked on every event the other terms match, and that ran out of time. Quote the words as one phrase, such as \"go test -v\", or add a longer term.",
 	"read_unavailable":          "The read ran out of time. Narrow it with filters, a project or a time range.",
 	"read_failed":               "The lake could not read. Try again later.",
 	"too_many_values":           "The statistics would read too many tool rows or distinct tools. Narrow them with a shorter range, a harness or a project.",
@@ -553,11 +554,12 @@ var mcpTools = []*mcp.Tool{
 		Name:  "search",
 		Title: "Search past sessions",
 		Description: "Search the normalized events of past agent sessions from every machine and project that uploaded to this lake. " +
-			"Give literal text, filters, or both. Hits come newest indexed first. Each names its session, generation and position, " +
+			"Give text, filters, or both. Every word must appear in one event, in any order; quote an exact phrase and put - before a word or phrase to exclude it. " +
+			"With no hits, terms says which words match on their own. Hits come newest indexed first. Each names its session, generation and position, " +
 			"with a snippet around the match and a link to the event in the lake's viewer. A page can hold fewer hits than limit; " +
 			"continue with next_cursor while it is not empty. Read around a hit with read_events.",
 		InputSchema: object(nil, map[string]any{
-			"q":          prop("string", "Literal text, matched case-insensitively anywhere in an event's text. At least 3 characters. Optional when a filter is given."),
+			"q":          prop("string", "Words that must all appear in one event's text, in any order, ignoring case, such as web view. \"exact phrase\" matches the words together, and -word or -\"phrase\" excludes. Each word is literal text, operators included. A word needs 3 characters; a shorter one such as -v only narrows the others, so quote it into a phrase: \"go test -v\". Optional when a filter is given."),
 			"harness":    prop("string", "Only sessions from this harness, such as claude, codex, opencode, cursor or grok."),
 			"project":    prop("string", "Only sessions in this project, by the project_id a hit carries."),
 			"unlinked":   prop("boolean", "Only sessions linked to no project."),

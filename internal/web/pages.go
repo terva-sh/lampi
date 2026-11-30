@@ -222,8 +222,44 @@ type searchView struct {
 	Invalid bool
 	Form    url.Values
 	Hits    []hitView
+	// Terms says, after a search of several terms found nothing, which
+	// terms match on their own.
+	Terms []termView
 	// Coverage is lake-wide, so only an admin is shown it.
 	Coverage *recall.Coverage
+}
+
+// termView is one term of a search that found nothing, as written, and
+// whether it matches on its own.
+type termView struct {
+	Written string
+	Result  string
+}
+
+func termViews(checks []recall.TermCheck) []termView {
+	out := make([]termView, len(checks))
+	for i, c := range checks {
+		w := c.Term
+		if c.Phrase {
+			w = `"` + w + `"`
+		}
+		if c.Excluded {
+			w = "-" + w
+		}
+		r := "not checked"
+		switch {
+		case c.Excluded:
+			r = "excluded, not checked"
+		case c.Matches == nil:
+			r = "too short to check alone"
+		case *c.Matches:
+			r = "matches on its own"
+		default:
+			r = "no match on its own"
+		}
+		out[i] = termView{Written: w, Result: r}
+	}
+	return out
 }
 
 type hitView struct {
@@ -503,6 +539,7 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 			for _, h := range page.Items {
 				d.Search.Hits = append(d.Search.Hits, splitHit(h))
 			}
+			d.Search.Terms = termViews(page.Terms)
 			if scopeOf(r).All() {
 				d.Search.Coverage = &page.Coverage
 			}

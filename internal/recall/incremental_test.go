@@ -75,8 +75,9 @@ func TestNewGenerationWritesOnlyChangedRows(t *testing.T) {
 	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "rewritten seven"}); len(p.Items) != 1 {
 		t.Fatal("the changed event is not searchable")
 	}
-	// Event 7's old text and events 70 to 79 are gone.
-	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "incremental event 7"}); len(p.Items) != 0 {
+	// Event 7's old text and events 70 to 79 are gone. Quoted, so the
+	// short 7 is part of one phrase rather than a term of its own.
+	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: `"incremental event 7"`}); len(p.Items) != 0 {
 		t.Fatal("stale text still searchable", len(p.Items))
 	}
 }
@@ -110,11 +111,11 @@ func TestUntimedEventsAreNotRewrittenEachGeneration(t *testing.T) {
 			t.Fatalf("row %d was rewritten although only its projection time changed", pos)
 		}
 	}
-	p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "untimed event 4"})
+	p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: `"untimed event 4"`})
 	if len(p.Items) != 1 || p.Items[0].RecordedAt != nil {
 		t.Fatalf("an untimed event: %+v", p.Items)
 	}
-	p = search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "untimed event 5"})
+	p = search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: `"untimed event 5"`})
 	if len(p.Items) != 1 || p.Items[0].RecordedAt == nil {
 		t.Fatalf("a timed event lost its time: %+v", p.Items)
 	}
