@@ -406,7 +406,7 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		}
 		// A first page reports the session as not searchable yet; the
 		// reader can search again.
-		if page.Coverage.Behind == 0 {
+		if page.Coverage.Behind == 0 && page.Coverage.Failed == 0 {
 			page.Coverage.Behind, page.Coverage.Indexed = 1, 0
 		}
 		return page, nil

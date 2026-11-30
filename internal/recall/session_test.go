@@ -168,3 +168,33 @@ func TestSessionSearchWhileItsIndexIsBehind(t *testing.T) {
 		t.Fatalf("after the pass: %+v", p)
 	}
 }
+
+// Whether a session searches is decided by its generation alone: a head
+// that lags within the same generation still searches and counts as
+// indexed, and a session whose new generation failed to index reports
+// failed rather than an empty "no matches".
+func TestSessionSearchabilityFollowsTheGeneration(t *testing.T) {
+	s := lake(t)
+	a := ingestAs(t, s, "claude", "states", "")
+	publish(t, s, a, events(4, func(i int) string { return "needle" }))
+	x := openIndex(t, s)
+	pass(t, x)
+	if _, err := x.db.Exec(`UPDATE indexed SET head='' WHERE session_uid=?`, a); err != nil {
+		t.Fatal(err)
+	}
+	p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a})
+	if len(p.Items) != 4 || p.Coverage.Indexed != 1 || p.Coverage.Behind != 0 {
+		t.Fatalf("head lag: %d items, %+v", len(p.Items), p.Coverage)
+	}
+	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "absent words", Session: a}); len(p.Items) != 0 || p.Coverage.Indexed != 1 || p.Coverage.Behind != 0 {
+		t.Fatalf("head lag, no matches: %+v", p)
+	}
+	gen := publish(t, s, a, events(5, func(i int) string { return "needle" }))
+	x.mu.Lock()
+	x.failed[a] = gen
+	x.mu.Unlock()
+	p = search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a})
+	if len(p.Items) != 0 || p.NextCursor != "" || p.Coverage.Failed != 1 || p.Coverage.Behind != 0 {
+		t.Fatalf("failed generation: %+v", p)
+	}
+}

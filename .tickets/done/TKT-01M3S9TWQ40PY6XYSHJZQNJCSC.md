@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-09-30T13:59:59Z
-updated_at: 2026-11-30T05:06:56Z
+updated_at: 2026-11-30T05:19:57Z
 created_by:
   id: agent:claude-code/cb0b017c
   name: ""
@@ -92,6 +92,10 @@ This note supersedes the plan's line naming the MCP argument 'session'. The MCP 
 **agent:claude-code/scoped-search-1** at 2026-11-30T05:06:56Z
 
 Fifth review follow-up. If a session moves to a new generation between the coverage check and the hit filter, a session page whose rows were dropped now answers the not-searchable page, or generation_changed if the new generation is already indexed, never a cursor bound to the old generation. That race has no deterministic test; the branch is a few lines and covered by reasoning. The generation_changed hint fits tools without gen. The query_too_broad hint adds 'the lake may be busy: try again shortly'. Keeping the mapping was deliberate: a session search's sort puts its whole cost in the driver's first step, which is interrupted without the guard's marker. The session banner shows only a well-formed ASCII uid, and the changed and unreadable panels key on the parsed request.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T05:19:57Z
+
+Sixth and seventh review follow-ups. This note supersedes the earlier ones on two points. First, the forward pager's wording is 'N on this page, more available', not 'N shown', because the count is per page and 'shown' read as a running total. Second, a session's coverage counts it indexed when its index matches the published generation, the same test as sessionSearchable and the hit filter, so a head that lags within one generation still searches and is not reported behind. A failed generation reports failed_sessions 1, and the dashboard shows 'not searchable yet' for it as well as for behind. Still declined: reporting query_too_broad for a session search only when the scan guard fires. The sort puts the whole scan in the driver's first step, which the guard cannot mark, so the error would never appear; the hint says a busy lake may be the cause.
 
 ## Summary
 

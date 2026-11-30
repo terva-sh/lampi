@@ -610,7 +610,7 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 			if scopeOf(r).All() {
 				d.Search.Coverage = &page.Coverage
 			}
-			d.Search.SessionBehind = req.Session != "" && len(page.Items) == 0 && page.Coverage.Behind > 0
+			d.Search.SessionBehind = req.Session != "" && len(page.Items) == 0 && (page.Coverage.Behind > 0 || page.Coverage.Failed > 0)
 			d.AsOf = page.AsOf
 			if req.Session != "" {
 				d.Pager = forwardPager(r, page.NextCursor, len(page.Items))

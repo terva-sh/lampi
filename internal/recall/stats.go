@@ -513,7 +513,9 @@ func (x *Index) scopeCoverage(ctx context.Context, uids []string) (Coverage, err
 // publication and index rows rather than a listing of the lake. A
 // session still normalizing counts as behind, so a caller can tell "not
 // searchable yet" from "no matches"; one with no publication is
-// ErrNotFound.
+// ErrNotFound. Indexed means indexed at the published generation, the
+// test that decides whether its rows are shown (sessionSearchable): a
+// head that lags within the same generation still searches.
 func (x *Index) sessionCoverage(ctx context.Context, uid string) (Coverage, error) {
 	cov := Coverage{LastReconcile: x.Coverage().LastReconcile}
 	pub, err := x.reader.publication(ctx, uid)
@@ -534,7 +536,7 @@ func (x *Index) sessionCoverage(ctx context.Context, uid string) (Coverage, erro
 	defer x.mu.Unlock()
 	cov.Ready = 1
 	switch {
-	case have && r.gen == pub.Gen && r.head == pub.Head:
+	case have && r.gen == pub.Gen:
 		cov.Indexed = 1
 	case x.failed[uid] == pub.Gen && pub.Gen != 0:
 		cov.Failed = 1
