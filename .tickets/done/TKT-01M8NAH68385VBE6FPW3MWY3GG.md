@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T04:13:42Z
-updated_at: 2026-11-30T06:22:00Z
+updated_at: 2026-11-30T06:33:03Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -67,6 +67,10 @@ Third review: nothing blocking. Fixed from its minor findings: a page the count 
 **agent:claude-code/scoped-search-1** at 2026-11-30T06:22:00Z
 
 Fourth review follow-up. A page read by cursor after the count gives up now keeps reading up to three cursor pages until it holds a full page of visible hits (forwardPage; TestForwardPageFillsPastHiddenRows), so stale rows do not leave it short or empty. Only a deadline, a cancellation or the driver's interrupt counts as the budget spent, so other errors surface. The fallback needs 100 ms of request time left, not half the budget. The budget is atomic, so SetCountBudget cannot race a request. By design: a deep mark persists until First. Pre-existing and noted for later: page numbers drift when hits are indexed between requests, and narrow() runs on the request's own budget.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T06:33:03Z
+
+Fifth review: nothing blocking. Fixed: the count's deadline stops short of the request's deadline by the fallback margin, so the fallback always has its time; a real error from a later cursor read in forwardPage is returned, not hidden behind a short page; the pager links the last counted page again, with a gap after it when more follow. Kept on purpose: a fallback page can stay short when the next cursor page would overflow it, since a cursor is bound to the page size; 'more available' after a counted window when the budget ran out; and no partial page numbers on fallback, which an earlier review asked for, to keep totals deterministic.
 
 ## Summary
 

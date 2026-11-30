@@ -82,8 +82,9 @@ func pager(r *http.Request, nav catalog.PageNavigation, generation *int64, nextC
 	}
 	previous := -1
 	for i := 0; i < p.Total; i++ {
-		// The last counted page is pinned as the end only when it is one.
-		end := i == p.Total-1 && !nav.More
+		// The last counted page stays linked, with a gap after it when
+		// more follow, so the whole counted window is reachable.
+		end := i == p.Total-1
 		if i != 0 && !end && (i < nav.Current-2 || i > nav.Current+2) {
 			continue
 		}

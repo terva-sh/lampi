@@ -62,7 +62,13 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	if err := x.narrow(ctx, &scoped); err != nil {
 		return page, catalog.PageNavigation{}, err
 	}
-	countCtx, cancel := context.WithTimeout(ctx, countBudgetNow())
+	// The count stops short of the request's own deadline by the
+	// fallback's margin, so a fallback always has time to read the page.
+	countDeadline := time.Now().Add(countBudgetNow())
+	if d, ok := ctx.Deadline(); ok && d.Add(-fallbackMargin).Before(countDeadline) {
+		countDeadline = d.Add(-fallbackMargin)
+	}
+	countCtx, cancel := context.WithDeadline(ctx, countDeadline)
 	defer cancel()
 	scoped.deadline = scanDeadline(countCtx)
 	query, args := searchSQL(scoped, -1)
@@ -244,12 +250,18 @@ func (x *Index) forwardPage(ctx context.Context, req SearchRequest) (SearchPage,
 		next.Cursor = page.NextCursor
 		more, err2 := x.Search(ctx, next)
 		if err2 != nil {
-			break
+			// Out of time, the page already read stands; any other
+			// failure is reported, not hidden behind a short page.
+			if errors.Is(err2, context.DeadlineExceeded) || errors.Is(err2, ErrQueryTooBroad) {
+				break
+			}
+			return page, err2
 		}
 		room := req.Limit - len(page.Items)
 		if len(more.Items) > room {
-			// A cut page continues from the last hit kept: its id is not
-			// in the hit, so re-read from the kept page's cursor instead.
+			// Taking part of a page would need a cursor at a hit, but a
+			// cursor is bound to the page size, so a page that would
+			// overflow is left for the next page and this one stays short.
 			break
 		}
 		page.Items = append(page.Items, more.Items...)
