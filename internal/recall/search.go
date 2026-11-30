@@ -90,6 +90,9 @@ type SearchRequest struct {
 	// retried marks a first session page read again once, after its
 	// session moved to a new generation during the first read.
 	retried bool
+	// deep is a numbered search page past the counted window; its next
+	// cursor stays deep.
+	deep bool
 }
 
 // narrow resolves req.Scope to the sessions it reads, for searchSQL.
@@ -217,6 +220,9 @@ type searchCursor struct {
 	// Gen is the session's indexed generation a session cursor was read
 	// in. A position means nothing in another generation.
 	Gen int64 `json:"g,omitempty"`
+	// Deep marks a page past the numbered window, which the dashboard
+	// reads by cursor alone without counting again.
+	Deep bool `json:"d,omitempty"`
 }
 
 func (req SearchRequest) fingerprint() string {
@@ -425,7 +431,7 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	}
 	if more {
 		last := hits[len(hits)-1]
-		c := searchCursor{V: searchCursorVersion, Filter: fp, Before: last.id}
+		c := searchCursor{V: searchCursorVersion, Filter: fp, Before: last.id, Deep: req.deep}
 		if req.Session != "" {
 			pos := last.hit.Position
 			c = searchCursor{V: searchCursorVersion, Filter: fp, After: &pos, Gen: last.hit.Generation}
@@ -540,7 +546,7 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 		case req.Session != "" && c.After != nil && *c.After >= 0 && c.Before == 0:
 			req.afterPos, req.afterGen, req.afterSet = *c.After, c.Gen, true
 		case req.Session == "" && c.After == nil && c.Before > 0:
-			before = c.Before
+			before, req.deep = c.Before, c.Deep
 		default:
 			return -1, invalid("cursor")
 		}

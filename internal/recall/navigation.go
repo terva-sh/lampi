@@ -20,6 +20,15 @@ type eventNavigationKey struct {
 // SearchNumbered builds boundaries from lightweight matching keys, excluding
 // stale generations and sessions outside scope before counting any pages.
 // It reads content only for the selected page; API keyset paging is unchanged.
+//
+// Counting every match to number every page took about 18 s for a common
+// term on a lake of 2.8M events (TKT-01M8NAH68385VBE6FPW3MWY3GG). So it
+// counts only the requested page and numberedAhead pages after it, under a
+// countBudget deadline enforced inside the query. Page numbers are shown
+// only when that is deterministic: the window was counted, or the list
+// ended. When the budget runs out first, the page is read by its cursor
+// alone and pages forward without numbers, and its next cursor is marked
+// deep so later pages skip the count.
 func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPage, catalog.PageNavigation, error) {
 	var page SearchPage
 	// A session search pages forward in transcript order with no count,
@@ -32,18 +41,35 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	if err != nil {
 		return page, catalog.PageNavigation{}, err
 	}
+	forward := func() (SearchPage, catalog.PageNavigation, error) {
+		req.deep = true
+		page, err := x.Search(ctx, req)
+		return page, catalog.PageNavigation{}, err
+	}
+	if req.deep {
+		return forward()
+	}
 	scoped := req
 	if err := x.narrow(ctx, &scoped); err != nil {
 		return page, catalog.PageNavigation{}, err
 	}
-	scoped.deadline = scanDeadline(ctx)
+	countCtx, cancel := context.WithTimeout(ctx, countBudget)
+	defer cancel()
+	scoped.deadline = scanDeadline(countCtx)
 	query, args := searchSQL(scoped, -1)
 	query = "SELECT d.id,d.session_uid,i.gen" + query[strings.Index(query, "\n\t\tFROM "):]
 	query = strings.TrimSuffix(query, " LIMIT ?")
 	args = args[:len(args)-1]
 	terms, _ := parseQuery(req.Query)
-	rows, err := x.db.QueryContext(ctx, query, args...)
+	// outOfBudget is the count's own deadline, not the request's.
+	outOfBudget := func(err error) bool {
+		return errors.Is(scanErr(err), context.DeadlineExceeded) && ctx.Err() == nil
+	}
+	rows, err := x.db.QueryContext(countCtx, query, args...)
 	if err != nil {
+		if outOfBudget(err) {
+			return forward()
+		}
 		return page, catalog.PageNavigation{}, tooBroadErr(terms, scanErr(err))
 	}
 	defer rows.Close()
@@ -52,42 +78,31 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	ids := make([]int64, 0, req.Limit)
 	count, skipped := 0, 0
 	previous := int64(0)
-	// Counting every match to number every page took about 18 s for a
-	// common term on a lake of 2.8M events (TKT-01M8NAH68385VBE6FPW3MWY3GG).
-	// Count only as far as the requested page plus numberedAhead pages,
-	// or for countBudget, and say more pages follow.
-	start := time.Now()
-	stop := func() bool {
-		filled := len(ids) == req.Limit+1
-		return filled && (count >= skipped+(numberedAhead+1)*req.Limit || time.Since(start) > countBudget)
-	}
-	deep := false
 	for rows.Next() {
-		if !nav.More && stop() {
-			nav.More = true
-			break
-		}
-		// A page deeper than the count reaches in time is read by its
-		// cursor alone, with no page numbers.
-		if before > 0 && len(ids) == 0 && time.Since(start) > countBudget {
-			deep = true
-			break
-		}
 		var id, gen int64
 		var uid string
 		if err := rows.Scan(&id, &uid, &gen); err != nil {
+			if outOfBudget(err) {
+				return forward()
+			}
 			return page, nav, tooBroadErr(terms, scanErr(err))
 		}
 		live, seen := current[uid]
 		if !seen {
-			pub, err := x.reader.publication(ctx, uid)
+			pub, err := x.reader.publication(countCtx, uid)
 			if err != nil && !errors.Is(err, ErrNotFound) {
+				if outOfBudget(err) {
+					return forward()
+				}
 				return page, nav, err
 			}
 			live = -1
 			if err == nil && pub.State == "ready" {
-				ok, err := x.reader.catalog.SessionInScope(ctx, req.Scope, uid)
+				ok, err := x.reader.catalog.SessionInScope(countCtx, req.Scope, uid)
 				if err != nil {
+					if outOfBudget(err) {
+						return forward()
+					}
 					return page, nav, err
 				}
 				if ok {
@@ -98,6 +113,11 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		}
 		if live != gen {
 			continue
+		}
+		// A visible hit past the counted window: more pages follow.
+		if len(ids) == req.Limit+1 && count >= skipped+(numberedAhead+1)*req.Limit {
+			nav.More = true
+			break
 		}
 		if count > 0 && count%req.Limit == 0 {
 			nav.Cursors = append(nav.Cursors, x.reader.signBody(searchCursor{V: searchCursorVersion, Filter: req.fingerprint(), Before: previous}))
@@ -111,13 +131,12 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		count++
 	}
 	if err := rows.Err(); err != nil {
+		if outOfBudget(err) {
+			return forward()
+		}
 		return page, nav, tooBroadErr(terms, scanErr(err))
 	}
 	rows.Close()
-	if deep {
-		page, err := x.Search(ctx, req)
-		return page, catalog.PageNavigation{}, err
-	}
 	nav.Current = min(skipped/req.Limit, len(nav.Cursors)-1)
 	req.ids = ids
 	page, err = x.Search(ctx, req)

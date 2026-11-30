@@ -353,7 +353,7 @@ func TestSearchPageSaysMorePagesFollow(t *testing.T) {
 	if !strings.Contains(body, "Page 1 of 11+, more available") || strings.Contains(body, `aria-label="Last page"`) || !strings.Contains(body, `aria-label="Next page"`) {
 		t.Fatalf("more pages: %s", body)
 	}
-	if body := get(h, "/search?q=needle&limit=200", cookie).Body.String(); strings.Contains(body, "more available") {
-		t.Fatalf("a single page claims more: %s", body)
+	if w := get(h, "/search?q=needle&limit=200", cookie); w.Code != 200 || strings.Contains(w.Body.String(), "more available") || !strings.Contains(w.Body.String(), "Page 1 of 1<") {
+		t.Fatalf("a single page: %d %s", w.Code, w.Body.String())
 	}
 }

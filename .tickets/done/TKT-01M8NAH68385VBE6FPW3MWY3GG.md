@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T04:13:42Z
-updated_at: 2026-11-30T05:51:38Z
+updated_at: 2026-11-30T05:59:03Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -51,6 +51,10 @@ SearchNumbered counts visible hits newest first only until the requested page is
 **agent:claude-code/scoped-search-1** at 2026-11-30T05:51:37Z
 
 Implemented on fix/numbered-search-count. TestNumberedSearchCountsABoundedWindow covers: first page with 11 cursors and More; page 6 moving the window; a short list counted whole; the deep page read by cursor when the budget is spent. TestSearchPageSaysMorePagesFollow covers the label and the missing Last link. Not measured on the live index copy, because the count's per-session checks need the catalog, which the copy lacks. The scan now stops after about 550 visible hits at limit 50, or after 1 s, instead of reading every match: about 18 s for 'the ui' before.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T05:59:03Z
+
+Review follow-up. This supersedes the earlier plan's 'count for countBudget, then set More'. The count now runs under its own 1 s deadline, enforced inside the query by the per-row scan guard, so one long SQLite step cannot overrun it, and a sparse page that never fills cannot scan every match. Page numbers appear only when they are deterministic: the window was counted, or the list ended. More is set only after a further visible hit. When the budget runs out first, the page is read by its cursor with a forward pager (First and Next only), and its next cursor is marked deep, so later pages skip the count instead of paying the second again. Tests use a fixed large budget, except the fallback test.
 
 ## Summary
 
