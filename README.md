@@ -140,7 +140,7 @@ container](docs/container.md) with Docker Compose and Caddy.
 
 The optional read-only dashboard shows counts, harnesses, normalization
 status, sessions, provenance, and conflicts. It reads normalized
-transcripts, searches them by literal text or event kind, links to
+transcripts, searches them by words, phrases and exclusions or by event kind, links to
 single events, and copies a span of events as text.
 
 Sign-in is OIDC with a group mapping. Browser sessions and device

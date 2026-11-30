@@ -63,6 +63,8 @@ func search(t *testing.T, x *Index, req SearchRequest) SearchPage {
 	return p
 }
 
+// Each term is literal text matched without case: FTS5 operators and
+// punctuation inside a term are part of it, never syntax.
 func TestSearchIsLiteralAndCaseInsensitive(t *testing.T) {
 	s := lake(t)
 	uid := ingest(t, s, "literal")
@@ -75,22 +77,26 @@ func TestSearchIsLiteralAndCaseInsensitive(t *testing.T) {
 	publish(t, s, uid, events(len(texts), func(i int) string { return texts[i] }))
 	x := openIndex(t, s)
 	pass(t, x)
-	for q, want := range map[string]int64{
-		"git push --force": 0, "push --for": 0, `"hello" OR`: 1, "NEAR(x)": 1, "col:value": 1, "* AND": 1, "ünïCODE": 2, "straße": 2,
+	for q, want := range map[string]struct {
+		pos  int64
+		mark string
+	}{
+		"git push --force": {0, "git"}, `"push --for"`: {0, "push --for"}, "hello OR goodbye": {1, "hello"}, `said "hello"`: {1, "said"},
+		"NEAR(x)": {1, "NEAR(x)"}, "col:value": {1, "col:value"}, `"* AND"`: {1, "* AND"}, "ünïCODE": {2, "ünïCODE"}, "straße": {2, "straße"},
 	} {
 		p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: q})
-		if len(p.Items) != 1 || p.Items[0].Position != want {
+		if len(p.Items) != 1 || p.Items[0].Position != want.pos {
 			t.Fatalf("%q: %+v", q, p.Items)
 		}
 		h := p.Items[0]
-		if h.MatchLen == 0 || !strings.EqualFold(h.Snippet[h.MatchStart:h.MatchStart+h.MatchLen], q) {
+		if h.MatchLen == 0 || !strings.EqualFold(h.Snippet[h.MatchStart:h.MatchStart+h.MatchLen], want.mark) {
 			t.Fatalf("%q snippet %q [%d,%d)", q, h.Snippet, h.MatchStart, h.MatchLen)
 		}
 		if h.Link != EventLink(uid, h.Generation, h.Position) {
 			t.Fatal("link", h.Link)
 		}
 	}
-	for _, q := range []string{"hello OR goodbye", "git AND push", "gi*"} {
+	for _, q := range []string{"git AND push", "gi*", "NEAR(git push)", `"hello OR goodbye"`} {
 		if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: q}); len(p.Items) != 0 {
 			t.Fatalf("%q parsed as syntax: %+v", q, p.Items)
 		}

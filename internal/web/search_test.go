@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -87,7 +88,9 @@ func TestSearchPageMarksMatchesAndEscapes(t *testing.T) {
 	}
 	w = get(h, "/search?q="+url.QueryEscape(`needle "quoted"`)+"&harness=&project=&since=&until=", cookie)
 	body := w.Body.String()
-	if w.Code != 200 || strings.Count(body, `<li class="hit">`) != 3 || !strings.Contains(body, "<mark>needle &#34;quoted&#34;</mark>") {
+	// Two terms: the snippet marks the first one found, and the quotes
+	// around the other are escaped text.
+	if w.Code != 200 || strings.Count(body, `<li class="hit">`) != 3 || !strings.Contains(body, "<mark>needle</mark> &#34;quoted&#34;") {
 		t.Fatal("results", w.Code, body)
 	}
 	if strings.Contains(body, "<img") || strings.Contains(body, "<b>native") || !strings.Contains(body, "&lt;b&gt;native&lt;/b&gt;") {
@@ -102,8 +105,19 @@ func TestSearchPageMarksMatchesAndEscapes(t *testing.T) {
 	if w := get(h, "/search?q=&harness=codex", cookie); w.Code != 400 {
 		t.Fatal("filters without text", w.Code)
 	}
-	if w := get(h, "/search?q=absent-text", cookie); !strings.Contains(w.Body.String(), "No matches") {
+	if w := get(h, "/search?q=absent-text", cookie); !strings.Contains(w.Body.String(), "No matches") || strings.Contains(w.Body.String(), "term-checks") {
 		t.Fatal("no matches")
+	}
+	// With several terms and no hits, the page says which match alone.
+	w = get(h, "/search?q="+url.QueryEscape(`needle zebra -"quoted" zz`), cookie)
+	body = w.Body.String()
+	for _, want := range []string{"No matches", "<code>needle</code> matches on its own", "<code>zebra</code> no match on its own", "<code>-&#34;quoted&#34;</code> excluded, not checked", "<code>zz</code> too short to check alone"} {
+		if !strings.Contains(body, want) {
+			t.Fatalf("zero-hit terms: missing %q in %s", want, body)
+		}
+	}
+	if !strings.Contains(body, "<code>\"exact phrase\"</code>") {
+		t.Fatal("the hint does not show the query syntax")
 	}
 	w = get(h, "/search?q=needle&limit=1", cookie)
 	if !strings.Contains(w.Body.String(), "Next page") {
@@ -206,5 +220,17 @@ func TestReadFailureIsLogged(t *testing.T) {
 	}
 	if !strings.Contains(line, "err=") || !strings.Contains(line, "closed") {
 		t.Fatalf("access log line %q", line)
+	}
+}
+
+// A short term that ran out of time is its own code, with a hint that
+// says how to narrow the query, not a plain read timeout.
+func TestQueryTooBroadIsNotATimeout(t *testing.T) {
+	status, body := failure(recall.ErrQueryTooBroad)
+	if status != 503 || body["error"] != "query_too_broad" || !strings.Contains(mcpHints["query_too_broad"], "phrase") {
+		t.Fatalf("too broad: %d %v", status, body)
+	}
+	if _, body := failure(context.DeadlineExceeded); body["error"] != "read_unavailable" {
+		t.Fatalf("timeout: %v", body)
 	}
 }

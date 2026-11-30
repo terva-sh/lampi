@@ -630,7 +630,7 @@ Text is returned exactly as stored. The web page renders it as plain text.
 
 | Parameter | Meaning |
 |---|---|
-| `q` | 3 characters to 1024 bytes of UTF-8, no NUL. It matches as a case-insensitive substring of `content_text`. Quotes, `OR`, `NEAR`, `*` and `:` are literal text, not syntax. |
+| `q` | Up to 1024 bytes of UTF-8, no NUL, in the [query syntax](#query-syntax) below. |
 | `harness`, `project`, `unlinked` | As on `/sessions`. An empty value means no filter. |
 | `since`, `until` | Recorded time in UTC, as RFC 3339 or `YYYY-MM-DD`. `since` is inclusive and `until` exclusive; a date-only `until` covers that whole day. With either set, events with no recorded time are left out. `since` must be before `until`. A time outside 1678 to 2262, which the lake cannot store, is refused. |
 | `event_type` | Exact: `message`, `tool_call`, `tool_result`, `usage`, `compaction`, `meta`, `error`, `unknown`, or `unreadable` for a line the index could not decode. |
@@ -639,7 +639,20 @@ Text is returned exactly as stored. The web page renders it as plain text.
 | `tool_error` | `true` or `false`, matching the recorded flag. A result whose harness did not record it matches neither. |
 | `raw_type` | Exact harness record type, up to 256 bytes. |
 | `limit` | 1–200, default 50. |
-| `cursor` | Continues from `next_cursor`. It is bound to the other parameters. |
+| `cursor` | Continues from `next_cursor`. It is bound to the other parameters. A cursor issued by a lake from before multi-term queries is refused as `invalid_request`, since it would continue under different matching; search again without it. |
+
+### Query syntax
+
+`q` is a list of terms separated by spaces, and every term must match within one event, in any order. Each term matches as a case-insensitive substring of `content_text`. `OR`, `NEAR`, `*`, `:` and other punctuation are literal parts of a term, not operators.
+
+| Written | Matches |
+|---|---|
+| `web view` | Events that hold both `web` and `view`, anywhere. |
+| `"web view"` | Events that hold `web view` exactly. A quote starts a phrase only at the start of a term. A phrase may hold spaces, and an unclosed one runs to the end. |
+| `-draft`, `-"dry run"` | Leaves out events that hold the word or phrase. A minus excludes only a word of 3 or more characters, or a quoted phrase. |
+| `-v`, `--force` | Literal text: a minus before 1 or 2 characters, or a double dash, is part of the term, so flags stay searchable. |
+
+A term of 3 or more characters uses the trigram index and ignores case in any script. A shorter one, such as `ui` or `-v`, is checked as a substring on the events the longer terms matched, and ignores only ASCII case, so `É` does not match `é`. Terms are separated by ASCII whitespace; a no-break or other Unicode space is part of a term, as it was written. ASCII whitespace at the edges of a phrase is dropped. `"foo"bar`, with text after the closing quote, is one literal word, and `-"foo"bar` excludes that word. So a query needs at least one positive term of 3 or more characters, and one with only short or excluded terms is refused. A query holds at most 16 terms. When a short term makes the search run out of time, the answer is `503 query_too_broad`, not `read_unavailable`; quote the words into one phrase, such as `"go test -v"`, or add a longer term.
 
 `q` may be left out when at least one event filter (`event_type`, `actor`,
 `tool`, `tool_error`, `raw_type`) is set, for questions such as every failed
@@ -648,7 +661,7 @@ the corpus, and `/sessions` already does. Without `q`, the snippet is the start
 of the event's text and `match_len` is 0. A filter on `actor` alone walks events
 newest first until the page fills; the other event filters use an index.
 
-A page is `{items, next_cursor, as_of, coverage}`. Hits are ordered newest
+A page is `{items, next_cursor, as_of, coverage, terms}`. Hits are ordered newest
 indexed first; a session that was re-normalized moves up. Each hit carries:
 
 - `session_uid`, `native_session_id`, `project_label`, `generation`, `position`
@@ -656,8 +669,22 @@ indexed first; a session that was re-normalized moves up. Each hit carries:
 - `harness`, `project_id`, `event_type`, `actor`, `tool_name`, `tool_error` and
   `recorded_at`, which is null when the event has none.
 - `snippet`, plain text around the first match with line breaks flattened, and
-  `match_start`/`match_len`, byte offsets of the match within it. `match_len` is 0
-  when the match could not be placed.
+  `match_start`/`match_len`, byte offsets of the match within it. The match is
+  the first term the event holds, trying terms of 3 or more characters before
+  shorter ones. `match_len` is 0 when the match could not be placed.
+
+`terms` appears only on a first page with no hits, for a query of two or more
+terms. It lists each term as `{term, phrase, excluded, status}`. `status` is:
+
+- `matches` or `no_match`: whether the term alone finds an event a search would
+  show, with the same filters and scope.
+- `excluded`: an excluded term, which is not probed.
+- `short`: a term under 3 characters, which is not probed alone.
+- `unknown`: the probe could not finish, which says nothing about the term.
+
+Each probe returns at most 20 matching rows and stops after 300 ms, however
+many index rows its filters make it walk, and all probes stop after one
+second, so the report never fails or much delays the search.
 
 `coverage` is `{ready_sessions, indexed_sessions, behind_sessions,
 failed_sessions, last_reconcile}`. Only sessions whose normalization is ready
@@ -669,8 +696,9 @@ text is indexed.
 
 | Status | Error | Meaning |
 |---|---|---|
-| 400 | `invalid_request` | No text and no event filter, short query, unknown filter value, bad date, unknown or repeated parameter, bad cursor |
+| 400 | `invalid_request` | No text and no event filter, a query with no positive term of 3 or more characters or more than 16 terms, unknown filter value, bad date, unknown or repeated parameter, bad cursor |
 | 503 | `search_unavailable` | The lake has no search index |
+| 503 | `query_too_broad` | A term under 3 characters made the search run out of time. Quote it into a phrase or add a longer term. |
 
 ## Tool usage
 

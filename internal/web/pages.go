@@ -220,10 +220,50 @@ type searchView struct {
 	Enabled bool
 	Asked   bool
 	Invalid bool
-	Form    url.Values
-	Hits    []hitView
+	// TooBroad is a search a short term made run out of time.
+	TooBroad bool
+	Form     url.Values
+	Hits     []hitView
+	// Terms says, after a search of several terms found nothing, which
+	// terms match on their own.
+	Terms []termView
 	// Coverage is lake-wide, so only an admin is shown it.
 	Coverage *recall.Coverage
+}
+
+// termView is one term of a search that found nothing, as written, and
+// whether it matches on its own.
+type termView struct {
+	Written string
+	Result  string
+}
+
+func termViews(checks []recall.TermCheck) []termView {
+	out := make([]termView, len(checks))
+	for i, c := range checks {
+		w := c.Term
+		if c.Phrase {
+			w = `"` + w + `"`
+		}
+		if c.Excluded {
+			w = "-" + w
+		}
+		var r string
+		switch c.Status {
+		case recall.TermMatches:
+			r = "matches on its own"
+		case recall.TermNoMatch:
+			r = "no match on its own"
+		case recall.TermExcluded:
+			r = "excluded, not checked"
+		case recall.TermShort:
+			r = "too short to check alone"
+		default:
+			r = "could not be checked"
+		}
+		out[i] = termView{Written: w, Result: r}
+	}
+	return out
 }
 
 type hitView struct {
@@ -503,6 +543,7 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 			for _, h := range page.Items {
 				d.Search.Hits = append(d.Search.Hits, splitHit(h))
 			}
+			d.Search.Terms = termViews(page.Terms)
 			if scopeOf(r).All() {
 				d.Search.Coverage = &page.Coverage
 			}
@@ -515,6 +556,11 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, recall.ErrInvalid) {
 		d.Search.Invalid = true
 		renderStatus(w, r, d, http.StatusBadRequest)
+		return
+	}
+	if errors.Is(err, recall.ErrQueryTooBroad) {
+		d.Search.TooBroad = true
+		renderStatus(w, r, d, http.StatusServiceUnavailable)
 		return
 	}
 	pageError(w, r, err)
