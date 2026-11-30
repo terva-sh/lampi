@@ -616,6 +616,10 @@ func (r *Reader) inScope(ctx context.Context, scope catalog.Scope, uid string) e
 	return nil
 }
 
+// ValidSessionUID reports whether uid could name a session, for a parser
+// that must say which of its parameters held a bad one.
+func ValidSessionUID(uid string) bool { return validUID(uid) }
+
 func validUID(uid string) bool {
 	return uid != "" && len(uid) <= 128 && filepath.Base(uid) == uid && uid != "." && uid != ".."
 }

@@ -262,9 +262,10 @@ func (s *Server) mcpAudit(limits *mcpLimits) mcp.Middleware {
 
 // mcpArgs is a call's arguments as its browser route's query, and the
 // session it names. The session is a path segment of the events and
-// excerpt and diagnosis routes. Search, tool_stats and diagnose_lake
-// have no session filter, so there it stays an argument their parsers
-// refuse, rather than being dropped (review 2103).
+// excerpt and diagnosis routes. Search takes session_uid as a query
+// filter instead, so for it the argument stays in the query; tool_stats
+// and diagnose_lake have no session filter, so there it stays an
+// argument their parsers refuse, rather than being dropped (review 2103).
 func mcpArgs(tool string, args json.RawMessage) (uid string, q url.Values, err error) {
 	if previewTool(tool) {
 		q, err = previewAuditArgs(args)

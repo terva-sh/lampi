@@ -134,9 +134,18 @@ func TestSessionCursorRefusesANewGeneration(t *testing.T) {
 	}
 	next := SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 3, Cursor: p.NextCursor}
 	search(t, x, next)
+	// Published but not yet indexed: the catalog is ahead of the index.
 	publish(t, s, a, events(12, func(i int) string { return "needle again" }))
+	if _, err := x.Search(t.Context(), next); !errors.Is(err, ErrGenerationChanged) {
+		t.Fatalf("cursor while the index is behind: %v", err)
+	}
+	// And once indexed.
 	pass(t, x)
 	if _, err := x.Search(t.Context(), next); !errors.Is(err, ErrGenerationChanged) {
 		t.Fatalf("cursor across generations: %v", err)
+	}
+	// The page query itself requires the cursor's generation.
+	if plan, _ := searchSQL(SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 3, afterSet: true, afterGen: 1}, -1); !strings.Contains(plan, "i.gen=?") {
+		t.Fatalf("page query without the generation: %s", plan)
 	}
 }

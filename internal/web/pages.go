@@ -222,11 +222,16 @@ type searchView struct {
 	Invalid bool
 	// TooBroad is a search a short term made run out of time.
 	TooBroad bool
+	// Moved is a session search whose session was normalized again since
+	// its cursor was read; Gone is one that names a session the viewer
+	// cannot read.
+	Moved, Gone bool
 	// Session is the session the search is limited to, if any; its hits
 	// come in transcript order. AllSessions is the same search without it.
-	Session, AllSessions string
-	Form                 url.Values
-	Hits                 []hitView
+	// Restart is the same search from its first page.
+	Session, AllSessions, Restart string
+	Form                          url.Values
+	Hits                          []hitView
 	// Terms says, after a search of several terms found nothing, which
 	// terms match on their own.
 	Terms []termView
@@ -564,6 +569,13 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		d.Search.AllSessions = "/search?" + all.Encode()
+		restart := url.Values{}
+		for k, vals := range q {
+			if k != "cursor" && len(vals) > 0 && vals[0] != "" {
+				restart.Set(k, vals[0])
+			}
+		}
+		d.Search.Restart = "/search?" + restart.Encode()
 	}
 	req, err := parseSearch(q)
 	if err == nil {
@@ -604,6 +616,16 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, recall.ErrQueryTooBroad) {
 		d.Search.TooBroad = true
 		renderStatus(w, r, d, http.StatusServiceUnavailable)
+		return
+	}
+	if d.Search.Session != "" && errors.Is(err, recall.ErrGenerationChanged) {
+		d.Search.Moved = true
+		renderStatus(w, r, d, http.StatusConflict)
+		return
+	}
+	if d.Search.Session != "" && errors.Is(err, recall.ErrNotFound) {
+		d.Search.Gone = true
+		renderStatus(w, r, d, http.StatusNotFound)
 		return
 	}
 	pageError(w, r, err)

@@ -535,12 +535,16 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 	req.RawType = q.Get("raw_type")
 	// session_uid is the name every other tool uses for a session, and
 	// the name a hit carries, so it is accepted too, but not both.
+	name := "session"
 	req.Session = q.Get("session")
 	if q.Has("session_uid") {
 		if q.Has("session") {
 			return req, &recall.FilterError{Param: "session_uid"}
 		}
-		req.Session = q.Get("session_uid")
+		name, req.Session = "session_uid", q.Get("session_uid")
+	}
+	if req.Session != "" && !recall.ValidSessionUID(req.Session) {
+		return req, &recall.FilterError{Param: name}
 	}
 	switch q.Get("tool_error") {
 	case "":

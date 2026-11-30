@@ -61,7 +61,7 @@ type SearchRequest struct {
 	// transcript order, earliest first, instead of newest indexed first
 	// (TKT-01M3S9TWQ40PY6XYSHJZQNJCSC). A session outside Scope is
 	// ErrNotFound, as for every other read of one session.
-	Session string
+	Session string `json:",omitempty"`
 	// Scope drops hits in sessions the caller does not read, before the
 	// page limit, so a page is not emptied by newer hits elsewhere. The
 	// zero Scope reads nothing. A page can still hold fewer hits than
@@ -259,18 +259,18 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 			return page, err
 		}
 		// A next page continues by position, which holds only within the
-		// generation the cursor was read in.
+		// generation the cursor was read in: published and indexed. The
+		// page query also requires that generation, so a reindex between
+		// this check and the query cannot mix two transcripts.
 		if req.afterSet {
-			var gen int64
-			err := x.db.QueryRowContext(ctx, `SELECT gen FROM indexed WHERE session_uid=?`, req.Session).Scan(&gen)
-			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			if changed, err := x.sessionMoved(ctx, req.Session, req.afterGen); err != nil || changed {
+				if err == nil {
+					err = ErrGenerationChanged
+				}
 				return page, err
 			}
-			if err != nil || gen != req.afterGen {
-				return page, ErrGenerationChanged
-			}
 		}
-		cov, err := x.scopeCoverage(ctx, []string{req.Session})
+		cov, err := x.sessionCoverage(ctx, req.Session)
 		if err != nil {
 			return page, err
 		}
@@ -337,6 +337,17 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	if more {
 		hits = hits[:req.Limit]
 	}
+	// An unfilled next page may mean the session moved to a new
+	// generation during the read, which the page query left out: say so
+	// rather than end early.
+	if req.afterSet && !more {
+		if changed, err := x.sessionMoved(ctx, req.Session, req.afterGen); err != nil || changed {
+			if err == nil {
+				err = ErrGenerationChanged
+			}
+			return page, err
+		}
+	}
 	current := map[string]int64{}
 	labels := map[string]catalog.SessionSummary{}
 	for _, f := range hits {
@@ -386,6 +397,27 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		page.Terms = x.probeTerms(ctx, req, terms)
 	}
 	return page, nil
+}
+
+// sessionMoved reports whether uid is no longer published and indexed
+// at generation gen.
+func (x *Index) sessionMoved(ctx context.Context, uid string, gen int64) (bool, error) {
+	pub, err := x.reader.publication(ctx, uid)
+	if errors.Is(err, ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if pub.State != "ready" || pub.Gen != gen {
+		return true, nil
+	}
+	var indexed int64
+	err = x.db.QueryRowContext(ctx, `SELECT gen FROM indexed WHERE session_uid=?`, uid).Scan(&indexed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return err == nil && indexed != gen, err
 }
 
 // searchErr is the error a search scan reports: the guard's failure as
@@ -632,8 +664,8 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 		}
 		args = append(args, req.Session)
 		if req.afterSet {
-			where = append(where, "d.pos>?")
-			args = append(args, req.afterPos)
+			where = append(where, "d.pos>?", "i.gen=?")
+			args = append(args, req.afterPos, req.afterGen)
 		}
 	}
 	if match != "" {

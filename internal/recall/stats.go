@@ -509,6 +509,37 @@ func (x *Index) scopeCoverage(ctx context.Context, uids []string) (Coverage, err
 	return cov, nil
 }
 
+// sessionCoverage is scopeCoverage for one session, from its own
+// publication and index rows rather than a listing of the lake.
+func (x *Index) sessionCoverage(ctx context.Context, uid string) (Coverage, error) {
+	cov := Coverage{LastReconcile: x.Coverage().LastReconcile}
+	pub, err := x.reader.publication(ctx, uid)
+	if errors.Is(err, ErrNotFound) {
+		return cov, nil
+	}
+	if err != nil || pub.State != "ready" {
+		return cov, err
+	}
+	var r indexedRow
+	err = x.db.QueryRowContext(ctx, `SELECT gen,head FROM indexed WHERE session_uid=?`, uid).Scan(&r.gen, &r.head)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return cov, err
+	}
+	have := err == nil
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	cov.Ready = 1
+	switch {
+	case have && r.gen == pub.Gen && r.head == pub.Head:
+		cov.Indexed = 1
+	case x.failed[uid] == pub.Gen && pub.Gen != 0:
+		cov.Failed = 1
+	default:
+		cov.Behind = 1
+	}
+	return cov, nil
+}
+
 // Totals adds up the stats of every indexed session scope reads.
 func (x *Index) Totals(ctx context.Context, scope catalog.Scope) (Totals, error) {
 	out := Totals{Harnesses: []HarnessTotals{}}
