@@ -522,7 +522,7 @@ var errSearchOff = errors.New("web: search is not enabled")
 // day.
 func parseSearch(q url.Values) (recall.SearchRequest, error) {
 	var req recall.SearchRequest
-	if err := checkParams(q, "q", "harness", "project", "unlinked", "since", "until", "limit", "cursor", "event_type", "actor", "tool", "tool_error", "raw_type"); err != nil {
+	if err := checkParams(q, "q", "harness", "project", "unlinked", "since", "until", "limit", "cursor", "event_type", "actor", "tool", "tool_error", "raw_type", "session"); err != nil {
 		return req, err
 	}
 	req.Query = q.Get("q")
@@ -533,6 +533,7 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 	req.Actor = q.Get("actor")
 	req.ToolName = q.Get("tool")
 	req.RawType = q.Get("raw_type")
+	req.Session = q.Get("session")
 	switch q.Get("tool_error") {
 	case "":
 	case "true", "false":

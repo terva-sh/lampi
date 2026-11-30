@@ -222,8 +222,11 @@ type searchView struct {
 	Invalid bool
 	// TooBroad is a search a short term made run out of time.
 	TooBroad bool
-	Form     url.Values
-	Hits     []hitView
+	// Session is the session the search is limited to, if any; its hits
+	// come in transcript order. AllSessions is the same search without it.
+	Session, AllSessions string
+	Form                 url.Values
+	Hits                 []hitView
 	// Terms says, after a search of several terms found nothing, which
 	// terms match on their own.
 	Terms []termView
@@ -269,6 +272,22 @@ func termViews(checks []recall.TermCheck) []termView {
 type hitView struct {
 	recall.Hit
 	Before, Match, After string
+	// InSession links the same search limited to this hit's session,
+	// in transcript order; empty when the search already is.
+	InSession string
+}
+
+// sessionSearchURL is the search q describes, limited to session uid and
+// starting from its first page.
+func sessionSearchURL(q url.Values, uid string) string {
+	v := url.Values{}
+	for k, vals := range q {
+		if k != "cursor" && k != "page" && len(vals) > 0 && vals[0] != "" {
+			v.Set(k, vals[0])
+		}
+	}
+	v.Set("session", uid)
+	return "/search?" + v.Encode()
 }
 
 func splitHit(h recall.Hit) hitView {
@@ -541,14 +560,32 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		page, nav, err = s.index.SearchNumbered(ctx, req)
 		if err == nil {
 			for _, h := range page.Items {
-				d.Search.Hits = append(d.Search.Hits, splitHit(h))
+				v := splitHit(h)
+				if req.Session == "" {
+					v.InSession = sessionSearchURL(q, h.SessionUID)
+				}
+				d.Search.Hits = append(d.Search.Hits, v)
+			}
+			d.Search.Session = req.Session
+			if req.Session != "" {
+				all := url.Values{}
+				for k, vals := range q {
+					if k != "session" && k != "cursor" && len(vals) > 0 && vals[0] != "" {
+						all.Set(k, vals[0])
+					}
+				}
+				d.Search.AllSessions = "/search?" + all.Encode()
 			}
 			d.Search.Terms = termViews(page.Terms)
 			if scopeOf(r).All() {
 				d.Search.Coverage = &page.Coverage
 			}
 			d.AsOf = page.AsOf
-			d.Pager = pager(r, nav, nil, page.NextCursor)
+			if req.Session != "" {
+				d.Pager = forwardPager(r, page.NextCursor)
+			} else {
+				d.Pager = pager(r, nav, nil, page.NextCursor)
+			}
 			render(w, r, d)
 			return
 		}

@@ -432,7 +432,7 @@ read in the token's scope:
 
 | Tool | Browser route | Arguments |
 |---|---|---|
-| `search` | [`GET /api/web/v1/search`](#search) | The route's parameters: `q`, `harness`, `project`, `unlinked`, `since`, `until`, `event_type`, `actor`, `tool`, `tool_error`, `raw_type`, `limit`, `cursor`. |
+| `search` | [`GET /api/web/v1/search`](#search) | The route's parameters: `q`, `harness`, `project`, `unlinked`, `since`, `until`, `event_type`, `actor`, `tool`, `tool_error`, `raw_type`, `session`, `limit`, `cursor`. |
 | `read_events` | [`GET /api/web/v1/sessions/{uid}/events`](#transcript-events) | `session_uid`, then the route's `from`, `limit`, `max_bytes`, `cursor`, `gen`. Here `limit` defaults to 20 and `max_bytes` to 32 KiB, not the route's 100 and 1 MiB. |
 | `copy_excerpt` | [`GET /api/web/v1/sessions/{uid}/excerpt`](#excerpts) | `session_uid`, then the route's `from`, `count`, `gen`. |
 | `tool_stats` | [`GET /api/web/v1/tools`](#tool-usage) | The route's parameters: `harness`, `project`, `unlinked`, `model`, `tool`, `origin`, `origin_name`, `since`, `until`, `all`, `group_by`, `split`, `bucket`, `largest`, `context`. |
@@ -638,6 +638,7 @@ Text is returned exactly as stored. The web page renders it as plain text.
 | `tool` | Exact tool name, case-sensitive, up to 256 bytes. |
 | `tool_error` | `true` or `false`, matching the recorded flag. A result whose harness did not record it matches neither. |
 | `raw_type` | Exact harness record type, up to 256 bytes. |
+| `session` | Only this session, by `session_uid`. Its hits come in transcript order, earliest first, and `next_cursor` continues by position. A session the caller cannot read is `404 not_found`. |
 | `limit` | 1–200, default 50. |
 | `cursor` | Continues from `next_cursor`. It is bound to the other parameters. A cursor issued by a lake from before multi-term queries is refused as `invalid_request`, since it would continue under different matching; search again without it. |
 
@@ -662,7 +663,11 @@ of the event's text and `match_len` is 0. A filter on `actor` alone walks events
 newest first until the page fills; the other event filters use an index.
 
 A page is `{items, next_cursor, as_of, coverage, terms}`. Hits are ordered newest
-indexed first; a session that was re-normalized moves up. Each hit carries:
+indexed first; a session that was re-normalized moves up. With `session`, they
+are in transcript order instead. Text still drives the query through the index,
+and only that session's matches are sorted, so it stays quick however common
+the term is in the session. There is no total count; `next_cursor` says more
+are available. Each hit carries:
 
 - `session_uid`, `native_session_id`, `project_label`, `generation`, `position`
   and `link`, the viewer URL of that event in that generation.

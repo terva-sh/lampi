@@ -555,13 +555,14 @@ var mcpTools = []*mcp.Tool{
 		Title: "Search past sessions",
 		Description: "Search the normalized events of past agent sessions from every machine and project that uploaded to this lake. " +
 			"Give text, filters, or both. Every word must appear in one event, in any order; quote an exact phrase and put - before a word or phrase to exclude it. " +
-			"With no hits, terms says which words match on their own. Hits come newest indexed first. Each names its session, generation and position, " +
+			"With no hits, terms says which words match on their own. Hits come newest indexed first, or in transcript order with session. Each names its session, generation and position, " +
 			"with a snippet around the match and a link to the event in the lake's viewer. A page can hold fewer hits than limit; " +
 			"continue with next_cursor while it is not empty. Read around a hit with read_events.",
 		InputSchema: object(nil, map[string]any{
 			"q":          prop("string", "Words that must all appear in one event's text, in any order, ignoring case, such as web view. \"exact phrase\" matches the words together, and -word or -\"phrase\" excludes. Each word is literal text, operators included. A word needs 3 characters; a shorter one such as -v only narrows the others, so quote it into a phrase: \"go test -v\". Optional when a filter is given."),
 			"harness":    prop("string", "Only sessions from this harness, such as claude, codex, opencode, cursor or grok."),
 			"project":    prop("string", "Only sessions in this project, by the project_id a hit carries."),
+			"session":    prop("string", "Only this session, by the session_uid a hit carries. Hits then come in transcript order, earliest first, so you can see where in a session something happened. A session the token cannot read is not_found."),
 			"unlinked":   prop("boolean", "Only sessions linked to no project."),
 			"since":      prop("string", "Only events recorded at or after this UTC time, as RFC 3339 or YYYY-MM-DD."),
 			"until":      prop("string", "Only events recorded before this UTC time, as RFC 3339 or YYYY-MM-DD. A date alone covers that whole day."),

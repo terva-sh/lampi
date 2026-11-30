@@ -1,0 +1,86 @@
+---
+schema: 3
+id: TKT-01M3S9TWQ40PY6XYSHJZQNJCSC
+title: "Recall query: session filter in transcript order"
+type: task
+status: done
+status_reason: null
+priority: normal
+due_on: null
+labels:
+  - area/search
+assignees: []
+milestone: null
+parent: TKT-01M3S9TCEE0TKQFGS4DSV15ZAF
+origin: null
+dependencies:
+  - TKT-01M3S9TWGZBF1SCKTKTE976ABH
+blocks_on: none
+references: []
+claim: null
+archive: null
+created_at: 2026-09-30T13:59:59Z
+updated_at: 2026-11-30T04:24:57Z
+created_by:
+  id: agent:claude-code/cb0b017c
+  name: ""
+updated_by:
+  id: agent:claude-code/scoped-search-1
+  name: Claude Code local agent
+extensions: {}
+---
+
+## Description
+
+"Show all N in this session" from the grouped view lands on the events shape filtered to one session. The query layer has no session filter today: `parseSearch` rejects any parameter it does not know (`internal/web/server.go:396-404`). The decisions are in the parent epic, under "Order and count in the events shape".
+
+- Add a `session=` parameter to the query layer. It is shared by the web API, the page and MCP, and composes with the text and the other filters.
+- With `session=`, return hits in transcript order, earliest first, walking `docs_session(session_uid,pos)`. The spike must confirm the plan does not sort every match.
+- Without it, keep the current order, and label it "most recently indexed first" on the page.
+- No total count. The page says "50 shown, more available".
+
+## Acceptance criteria
+
+- [x] The session filter works in the API, the page and the shared layer
+- [x] With a session filter, hits come in transcript order without sorting every match
+
+## Implementation plan
+
+Per the spike TKT-01M3S9TWGZBF1SCKTKTE976ABH, this does not walk `docs_session` with a per-row FTS probe, which measured 4–94 s for medium and rare terms.
+
+- **With text,** FTS5 drives. The session is a filter written as `+d.session_uid=?`, so it cannot become an index choice. The query orders by `d.pos` and keyset-pages after a position, which sorts only that session's matches.
+- **Without text** (an event filter plus a session), `docs d INDEXED BY docs_session` walks in position order with no sort.
+- **Surfaces:** `SearchRequest.Session`, the web parameter `session`, and the MCP `search` argument `session`.
+- **Scope:** a session outside the scope is `not_found`.
+- **Cursors** gain `After` (a position). The fingerprint binds the session, so a cursor cannot cross sessions or modes.
+- **Dashboard:** with a session, it pages forward with no count, shows "More available", labels the order, and offers "Search all sessions". Each hit of an unlimited search links to "More in this session".
+
+## Notes
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T04:24:56Z
+
+Implemented on `feat/search-session`, 2026-11-30.
+
+### Shipped SQL on the live index copy
+
+The query is the generated one, including the `indexed` join and the deadline guard, run on brokkr against `/var/tmp/lampi-spike/search.db` (2.8M events), on the three largest sessions (208k, 154k and 125k events), LIMIT 51.
+
+Plan: `SCAN fts VIRTUAL TABLE INDEX 0:M1; SEARCH d USING INTEGER PRIMARY KEY; SEARCH i USING INDEX sqlite_autoindex_indexed_1; USE TEMP B-TREE FOR ORDER BY`.
+
+| term | time |
+|---|---|
+| the (725k matches lake-wide) | 943–969 ms best; one cold run at 3.77 s |
+| docker | 56–82 ms |
+| segfault | 2–4 ms |
+
+All are under the 5 s budget. The cost follows the term's lake-wide match count, not the session's size.
+
+### Tests
+
+- `TestSearchWithinOneSession`: transcript order with paging, event filter only, scope (`not_found`), a bad uid naming `session`, cursors that cannot cross sessions, the plans (FTS-driven with text, `docs_session` with no sort without), zero-hit terms within a session, and the numbered path.
+- `TestSearchPageWithinOneSession`: the labels, "More in this session", the forward pager, transcript order on the page, and 404 for an unknown session.
+- `go vet`, `gofmt` and `go test ./...` pass except `internal/upload` `TestAttemptRecordsTheLastError` (TKT-01M8MB5BCKS3SSRA96R8WQQXPR, "upload test assumes 127.0.0.1:1 refuses at once; hangs on WSL2").
+
+## Summary
+
+session= limits a search to one session in transcript order, shared by the query layer, web API, dashboard and MCP. Text uses an FTS-driven plan that sorts only that session's matches (up to about 1 s, 3.8 s cold worst, on the live copy); without text it walks docs_session. Paging is forward by position with no count.

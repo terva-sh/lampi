@@ -234,3 +234,32 @@ func TestQueryTooBroadIsNotATimeout(t *testing.T) {
 		t.Fatalf("timeout: %v", body)
 	}
 }
+
+// A search limited to one session lists its hits in transcript order,
+// pages forward with no count, and links back to every session; each
+// hit of an unlimited search links its own session's search.
+func TestSearchPageWithinOneSession(t *testing.T) {
+	lake, idp, h, _ := fixture(t)
+	uid := seedSession(t, lake.Catalog, "walked")
+	cookie, _ := signIn(t, idp, h)
+	publishEvents(t, lake, uid, 6, func(i int) string { return fmt.Sprintf("needle %d", i) })
+	if err := indexes[lake].Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w := get(h, "/search?q=needle&limit=2", cookie)
+	body := w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, "Most recently indexed first.") || !strings.Contains(body, "More in this session") || !strings.Contains(body, "session="+uid) {
+		t.Fatalf("unlimited search: %d %s", w.Code, body)
+	}
+	w = get(h, "/search?q=needle&limit=2&session="+uid, cookie)
+	body = w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, "in transcript order") || strings.Contains(body, "More in this session") || !strings.Contains(body, "More available") || !strings.Contains(body, "Search all sessions") {
+		t.Fatalf("session search: %d %s", w.Code, body)
+	}
+	if i, j := strings.Index(body, "#0<"), strings.Index(body, "#1<"); i < 0 || j < 0 || i > j {
+		t.Fatalf("not in transcript order: %s", body)
+	}
+	if w := get(h, "/search?q=needle&session=no-such-session", cookie); w.Code != 404 {
+		t.Fatalf("unknown session: %d", w.Code)
+	}
+}

@@ -57,6 +57,11 @@ type SearchRequest struct {
 	RawType   string
 	Limit     int
 	Cursor    string
+	// Session limits hits to one session, by uid, and returns them in
+	// transcript order, earliest first, instead of newest indexed first
+	// (TKT-01M3S9TWQ40PY6XYSHJZQNJCSC). A session outside Scope is
+	// ErrNotFound, as for every other read of one session.
+	Session string
 	// Scope drops hits in sessions the caller does not read, before the
 	// page limit, so a page is not emptied by newer hits elsewhere. The
 	// zero Scope reads nothing. A page can still hold fewer hits than
@@ -71,9 +76,13 @@ type SearchRequest struct {
 	scopeUIDs string
 	// scopeList is the same uids, for coverage.
 	scopeList []string
-	// deadline is the read deadline in Unix nanoseconds that the query's
-	// per-row guard enforces, or 0 for none.
+	// deadline is the read deadline that the query's per-row guard
+	// enforces, or 0 for none.
 	deadline int64
+	// afterPos continues a session search after this position, when
+	// afterSet.
+	afterPos int64
+	afterSet bool
 }
 
 // narrow resolves req.Scope to the sessions it reads, for searchSQL.
@@ -189,10 +198,13 @@ var ErrQueryTooBroad = errors.New("recall: a short term made the search too broa
 // refused rather than honoured.
 const searchCursorVersion = 2
 
+// searchCursor continues a page: before a doc id, newest indexed first,
+// or, for a session search, after a position in transcript order.
 type searchCursor struct {
 	V      int    `json:"v"`
 	Filter string `json:"f"`
-	Before int64  `json:"b"`
+	Before int64  `json:"b,omitempty"`
+	After  *int64 `json:"a,omitempty"`
 }
 
 func (req SearchRequest) fingerprint() string {
@@ -241,6 +253,13 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 			return page, err
 		}
 		page.Coverage = cov
+	}
+	if req.Session != "" {
+		// A session outside the scope is not found, as it is for every
+		// read of one session, rather than an empty page.
+		if err := x.reader.inScope(ctx, req.Scope, req.Session); err != nil {
+			return page, err
+		}
 	}
 	fp := req.fingerprint()
 	terms, _ := parseQuery(req.Query)
@@ -326,10 +345,16 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		}
 	}
 	if more {
-		page.NextCursor = x.reader.signBody(searchCursor{V: searchCursorVersion, Filter: fp, Before: hits[len(hits)-1].id})
+		last := hits[len(hits)-1]
+		c := searchCursor{V: searchCursorVersion, Filter: fp, Before: last.id}
+		if req.Session != "" {
+			pos := last.hit.Position
+			c = searchCursor{V: searchCursorVersion, Filter: fp, After: &pos}
+		}
+		page.NextCursor = x.reader.signBody(c)
 	}
 	// A numbered page reports terms itself, from its own count.
-	if len(page.Items) == 0 && !more && before < 0 && req.ids == nil && len(terms) > 1 {
+	if len(page.Items) == 0 && !more && before < 0 && !req.afterSet && req.ids == nil && len(terms) > 1 {
 		page.Terms = x.probeTerms(ctx, req, terms)
 	}
 	return page, nil
@@ -375,15 +400,27 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 	if err := req.Filter().Validate(); err != nil {
 		return -1, err
 	}
+	if req.Session != "" && !validUID(req.Session) {
+		return -1, invalid("session")
+	}
 	fp := req.fingerprint()
 	var before int64 = -1
 	if req.Cursor != "" {
 		var c searchCursor
 		body, err := reader.verifySigned(req.Cursor)
-		if err != nil || json.Unmarshal(body, &c) != nil || c.V != searchCursorVersion || c.Filter != fp || c.Before <= 0 {
+		if err != nil || json.Unmarshal(body, &c) != nil || c.V != searchCursorVersion || c.Filter != fp {
 			return -1, invalid("cursor")
 		}
-		before = c.Before
+		// The fingerprint binds the session, so the cursor's kind must
+		// match the request's.
+		switch {
+		case req.Session != "" && c.After != nil && *c.After >= 0 && c.Before == 0:
+			req.afterPos, req.afterSet = *c.After, true
+		case req.Session == "" && c.After == nil && c.Before > 0:
+			before = c.Before
+		default:
+			return -1, invalid("cursor")
+		}
 	}
 	return before, nil
 }
@@ -531,7 +568,30 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 		where = append(where, "+d.session_uid IN (SELECT value FROM json_each(?))")
 		args = append(args, req.scopeUIDs)
 	}
-	if match := ftsMatch(terms); match != "" {
+	order := key + " DESC"
+	match := ftsMatch(terms)
+	if req.Session != "" {
+		// Transcript order. With text, FTS5 still drives: the session is
+		// a filter (the unary plus keeps it from being an index choice),
+		// and only that session's matches are sorted. Driving from
+		// docs_session and testing the match per row costs a walk of the
+		// term's whole doclist on every row, which on a lake of 2.8M
+		// events took a minute or more for a rare term
+		// (TKT-01M3S9TWGZBF1SCKTKTE976ABH). Without text, docs_session
+		// already holds the session in position order.
+		order = "d.pos ASC"
+		if match != "" {
+			where = append(where, "+d.session_uid=?")
+		} else {
+			where = append(where, "d.session_uid=?")
+		}
+		args = append(args, req.Session)
+		if req.afterSet {
+			where = append(where, "d.pos>?")
+			args = append(args, req.afterPos)
+		}
+	}
+	if match != "" {
 		where = append(where, "fts MATCH ?")
 		args = append(args, match)
 		// A term the trigram index cannot match is a substring test on
@@ -548,8 +608,11 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 			where = append(where, "d.content "+op+" ? ESCAPE '\\'")
 			args = append(args, likePattern(t.Text))
 		}
+	} else if req.Session != "" {
+		from = `docs d INDEXED BY docs_session`
 	} else {
 		from, key = `docs d`, "d.id"
+		order = key + " DESC"
 	}
 	if before > 0 {
 		where = append(where, key+"<?")
@@ -588,7 +651,7 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 	args = append(args, req.Limit+1)
 	q := `SELECT d.id,d.session_uid,i.gen,d.pos,d.harness,d.project_id,d.event_type,d.actor,d.tool_name,d.tool_error,d.recorded_ns,d.content
 		FROM ` + from + ` JOIN indexed i ON i.session_uid=d.session_uid
-		WHERE ` + strings.Join(append(where, "1=1"), " AND ") + ` ORDER BY ` + key + ` DESC LIMIT ?`
+		WHERE ` + strings.Join(append(where, "1=1"), " AND ") + ` ORDER BY ` + order + ` LIMIT ?`
 	return q, args
 }
 

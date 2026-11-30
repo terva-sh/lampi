@@ -1,0 +1,99 @@
+package recall
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"terva.sh/lampi/internal/catalog"
+)
+
+// session= returns one session's hits in transcript order, pages
+// forward by position, composes with the other filters, and plans
+// without the per-row probe the spike ruled out
+// (TKT-01M3S9TWQ40PY6XYSHJZQNJCSC).
+func TestSearchWithinOneSession(t *testing.T) {
+	s := lake(t)
+	a := ingestAs(t, s, "claude", "a", "")
+	b := ingestAs(t, s, "claude", "b", "")
+	needles := map[int]bool{5: true, 40: true, 80: true, 119: true}
+	publish(t, s, a, events(120, func(i int) string {
+		if needles[i] {
+			return fmt.Sprint("a needle at ", i)
+		}
+		return fmt.Sprint("filler ", i)
+	}))
+	publish(t, s, b, events(10, func(i int) string { return "b needle" }))
+	x := openIndex(t, s)
+	pass(t, x)
+
+	walk := func(req SearchRequest) []int64 {
+		t.Helper()
+		var got []int64
+		for pages := 0; ; pages++ {
+			if pages > 50 {
+				t.Fatal("too many pages")
+			}
+			p := search(t, x, req)
+			for _, h := range p.Items {
+				if h.SessionUID != req.Session {
+					t.Fatalf("hit outside the session: %+v", h)
+				}
+				got = append(got, h.Position)
+			}
+			if p.NextCursor == "" {
+				return got
+			}
+			req.Cursor = p.NextCursor
+		}
+	}
+	if got := walk(SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 2}); !slices.Equal(got, []int64{5, 40, 80, 119}) {
+		t.Fatalf("transcript order: %v", got)
+	}
+	if got := walk(SearchRequest{Scope: catalog.AllBays(), EventType: "message", Session: a, Limit: 50}); len(got) != 120 || !slices.IsSorted(got) || got[0] != 0 {
+		t.Fatalf("event filter only: %d positions, sorted %v", len(got), slices.IsSorted(got))
+	}
+	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Limit: 50}); len(p.Items) != 14 {
+		t.Fatalf("without session: %d hits", len(p.Items))
+	}
+	// A session the scope does not read is not found, not an empty page.
+	for _, scope := range []catalog.Scope{{}, catalog.AllBays().OnlySessions([]string{b})} {
+		if _, err := x.Search(t.Context(), SearchRequest{Scope: scope, Query: "needle", Session: a}); !errors.Is(err, ErrNotFound) {
+			t.Fatalf("session outside scope: %v", err)
+		}
+	}
+	var fe *FilterError
+	if _, err := x.Search(t.Context(), SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: "../x"}); !errors.As(err, &fe) || fe.Param != "session" {
+		t.Fatalf("bad session: %v", err)
+	}
+	// A cursor belongs to its session search.
+	p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 1})
+	for _, req := range []SearchRequest{
+		{Scope: catalog.AllBays(), Query: "needle", Limit: 1, Cursor: p.NextCursor},
+		{Scope: catalog.AllBays(), Query: "needle", Session: b, Limit: 1, Cursor: p.NextCursor},
+	} {
+		if _, err := x.Search(t.Context(), req); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("cursor reused across sessions: %v", err)
+		}
+	}
+	// With text, FTS drives and only the session's matches are sorted;
+	// without, docs_session walks in order with no sort.
+	if plan := queryPlan(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 5}); !strings.Contains(plan, "SCAN fts") || strings.Contains(plan, "docs_session") {
+		t.Fatalf("session with text: %s", plan)
+	}
+	if plan := queryPlan(t, x, SearchRequest{Scope: catalog.AllBays(), EventType: "tool_call", Session: a, Limit: 5}); !strings.Contains(plan, "docs_session") || strings.Contains(plan, "TEMP B-TREE") {
+		t.Fatalf("session without text: %s", plan)
+	}
+	// The zero-hit report probes within the session.
+	p = search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle filler", Session: b})
+	if len(p.Items) != 0 || len(p.Terms) != 2 || p.Terms[0].Status != TermMatches || p.Terms[1].Status != TermNoMatch {
+		t.Fatalf("zero hits in a session: %+v", p)
+	}
+	// The dashboard's numbered path pages a session forward, uncounted.
+	p, nav, err := x.SearchNumbered(t.Context(), SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 2})
+	if err != nil || len(nav.Cursors) != 0 || len(p.Items) != 2 || p.Items[0].Position != 5 || p.NextCursor == "" {
+		t.Fatalf("numbered with session: %v, %d cursors, %+v", err, len(nav.Cursors), p.Items)
+	}
+}

@@ -11,12 +11,25 @@ type pagerView struct {
 	Current, Total              int
 	First, Previous, Next, Last string
 	Pages                       []pageLink
+	// Forward is a list with only a next link and no count.
+	Forward bool
 }
 
 type pageLink struct {
 	Number       int
 	URL          string
 	Current, Gap bool
+}
+
+// forwardPager is a pager with only a next link, for a list that pages
+// forward with no count, such as a search limited to one session.
+func forwardPager(r *http.Request, nextCursor string) pagerView {
+	if nextCursor == "" {
+		return pagerView{}
+	}
+	q := r.URL.Query()
+	q.Set("cursor", nextCursor)
+	return pagerView{Next: r.URL.Path + "?" + q.Encode(), Forward: true}
 }
 
 func pager(r *http.Request, nav catalog.PageNavigation, generation *int64, nextCursor string) pagerView {
