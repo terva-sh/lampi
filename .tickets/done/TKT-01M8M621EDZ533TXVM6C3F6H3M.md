@@ -3,7 +3,7 @@ schema: 3
 id: TKT-01M8M621EDZ533TXVM6C3F6H3M
 title: "Release notes: query and mcp refuse a shared read token file"
 type: chore
-status: draft
+status: done
 status_reason: null
 priority: normal
 due_on: null
@@ -21,13 +21,13 @@ references:
 claim: null
 archive: null
 created_at: 2026-11-29T17:36:16Z
-updated_at: 2026-11-29T17:36:16Z
+updated_at: 2026-11-30T01:05:06Z
 created_by:
   id: agent:terva/mieli
   name: Mieli
 updated_by:
-  id: agent:terva/mieli
-  name: Mieli
+  id: agent:claude-code/scoped-search-1
+  name: ""
 extensions: {}
 ---
 
@@ -43,4 +43,14 @@ Suggested line for the upgrade section:
 
 ## Acceptance criteria
 
-- [ ] The next release's notes name the read token mode check and the chmod 600 fix
+- [x] The next release's notes name the read token mode check and the chmod 600 fix
+
+## Notes
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T01:05:06Z
+
+v0.13.0 (tag on e74e8c2, published 2026-11-30 on both forges) carries the line in its tag annotation and both release bodies, under Upgrade: 'Read tokens: query and mcp now refuse a read token file that group or others can read, outside Windows. If you saved the token with a default umask, run chmod 600 on it after upgrading. The agent's device token is unaffected.' Release ticket: TKT-01M8MYN7291F74XV4E68W403XX.
+
+## Summary
+
+The v0.13.0 release notes, in the tag annotation and both forge release bodies, name the read token mode check and the chmod 600 fix.
