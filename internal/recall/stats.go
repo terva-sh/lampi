@@ -523,7 +523,9 @@ func (x *Index) sessionCoverage(ctx context.Context, uid string) (Coverage, erro
 		return cov, err
 	}
 	if pub.State != "ready" {
-		cov.Behind = 1
+		// Counted as one session the search covers and has not indexed,
+		// so behind stays a part of ready, as it is for a scope.
+		cov.Ready, cov.Behind = 1, 1
 		return cov, nil
 	}
 	var r indexedRow

@@ -87,6 +87,9 @@ type SearchRequest struct {
 	// unordered drops a session search's transcript order, for a probe
 	// that only asks whether a row exists.
 	unordered bool
+	// retried marks a first session page read again once, after its
+	// session moved to a new generation during the first read.
+	retried bool
 }
 
 // narrow resolves req.Scope to the sessions it reads, for searchSQL.
@@ -401,11 +404,20 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 			return page, err
 		}
 		if req.afterSet {
-			// A reader paging the old generation.
+			// A reader paging the old generation, unless the session is
+			// gone or out of scope, which is not found.
+			if err := x.reader.inScope(ctx, req.Scope, req.Session); err != nil {
+				return page, err
+			}
 			return page, ErrGenerationChanged
 		}
-		// A first page reports the session as not searchable yet; the
-		// reader can search again.
+		// A first page whose session is already indexed at its new
+		// generation reads it once more; otherwise it reports the
+		// session as not searchable yet, and the reader can search again.
+		if page.Coverage.Indexed > 0 && !req.retried {
+			req.retried = true
+			return x.Search(ctx, req)
+		}
 		if page.Coverage.Behind == 0 && page.Coverage.Failed == 0 {
 			page.Coverage.Behind, page.Coverage.Indexed = 1, 0
 		}

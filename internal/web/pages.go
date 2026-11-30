@@ -576,17 +576,18 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		d.Search.Coverage = nil
 		all := url.Values{}
 		for k, vals := range q {
-			if k != "session" && k != "session_uid" && k != "cursor" && len(vals) > 0 && vals[0] != "" {
+			if k != "session" && k != "session_uid" && k != "cursor" && k != "limit" && len(vals) > 0 && vals[0] != "" {
 				all.Set(k, vals[0])
 			}
 		}
 		d.Search.AllSessions = "/search?" + all.Encode()
 		restart := url.Values{}
 		for k, vals := range q {
-			if k != "cursor" && len(vals) > 0 && vals[0] != "" {
+			if k != "cursor" && k != "session" && k != "session_uid" && len(vals) > 0 && vals[0] != "" {
 				restart.Set(k, vals[0])
 			}
 		}
+		restart.Set("session", d.Search.Session)
 		d.Search.Restart = "/search?" + restart.Encode()
 	}
 	req, err := parseSearch(q)

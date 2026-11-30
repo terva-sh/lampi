@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-09-30T13:59:59Z
-updated_at: 2026-11-30T05:19:57Z
+updated_at: 2026-11-30T05:30:59Z
 created_by:
   id: agent:claude-code/cb0b017c
   name: ""
@@ -96,6 +96,10 @@ Fifth review follow-up. If a session moves to a new generation between the cover
 **agent:claude-code/scoped-search-1** at 2026-11-30T05:19:57Z
 
 Sixth and seventh review follow-ups. This note supersedes the earlier ones on two points. First, the forward pager's wording is 'N on this page, more available', not 'N shown', because the count is per page and 'shown' read as a running total. Second, a session's coverage counts it indexed when its index matches the published generation, the same test as sessionSearchable and the hit filter, so a head that lags within one generation still searches and is not reported behind. A failed generation reports failed_sessions 1, and the dashboard shows 'not searchable yet' for it as well as for behind. Still declined: reporting query_too_broad for a session search only when the scan guard fires. The sort puts the whole scan in the driver's first step, which the guard cannot mark, so the error would never appear; the hint says a busy lake may be the cause.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T05:30:59Z
+
+Eighth review: no important findings. It confirmed the plans, cursors, generation guards, scope and MCP handling. Fixed from its minor findings: a first page that loses its rows to a reindex now reads once more when the new generation is already indexed; a next page whose session was purged or left the scope is not_found, not 409; a session still normalizing counts as ready and behind, so behind stays part of ready; the restart and all-sessions links drop limit and the duplicate session alias. Declined, with reasons recorded earlier: narrowing query_too_broad for session searches, and naming session_uid in the shared layer, since parseSearch already reports the name the caller used.
 
 ## Summary
 
