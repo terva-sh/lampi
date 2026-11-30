@@ -342,6 +342,7 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 // A search with more pages than are counted says so, and links no last
 // page it does not know.
 func TestSearchPageSaysMorePagesFollow(t *testing.T) {
+	defer recall.SetCountBudget(time.Minute)() // the window, not the clock
 	lake, idp, h, _ := fixture(t)
 	uid := seedSession(t, lake.Catalog, "many")
 	cookie, _ := signIn(t, idp, h)

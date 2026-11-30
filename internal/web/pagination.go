@@ -82,7 +82,9 @@ func pager(r *http.Request, nav catalog.PageNavigation, generation *int64, nextC
 	}
 	previous := -1
 	for i := 0; i < p.Total; i++ {
-		if i != 0 && i != p.Total-1 && (i < nav.Current-2 || i > nav.Current+2) {
+		// The last counted page is pinned as the end only when it is one.
+		end := i == p.Total-1 && !nav.More
+		if i != 0 && !end && (i < nav.Current-2 || i > nav.Current+2) {
 			continue
 		}
 		if previous >= 0 && i > previous+1 {
@@ -90,6 +92,9 @@ func pager(r *http.Request, nav catalog.PageNavigation, generation *int64, nextC
 		}
 		p.Pages = append(p.Pages, pageLink{Number: i + 1, URL: link(i), Current: i == nav.Current})
 		previous = i
+	}
+	if nav.More {
+		p.Pages = append(p.Pages, pageLink{Gap: true})
 	}
 	return p
 }

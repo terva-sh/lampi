@@ -41,8 +41,14 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	if err != nil {
 		return page, catalog.PageNavigation{}, err
 	}
+	ids := make([]int64, 0, req.Limit)
 	forward := func() (SearchPage, catalog.PageNavigation, error) {
 		req.deep = true
+		// A page the count already filled keeps the visible hits it
+		// collected, rather than re-reading raw rows that may be hidden.
+		if len(ids) == req.Limit+1 {
+			req.ids = ids
+		}
 		page, err := x.Search(ctx, req)
 		return page, catalog.PageNavigation{}, err
 	}
@@ -66,12 +72,14 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	// interrupts can fail with an error that wraps no deadline, and from
 	// the request's deadline itself, since the guard can trip a moment
 	// before the request's context is marked done.
+	// A fallback needs time of its own to read the page; with less left
+	// than half the count's budget, report the error instead.
 	parentLeft := func() bool {
 		if ctx.Err() != nil {
 			return false
 		}
 		d, ok := ctx.Deadline()
-		return !ok || time.Until(d) > 0
+		return !ok || time.Until(d) > countBudget/2
 	}
 	outOfBudget := func(err error) bool {
 		spent := countCtx.Err() != nil || errors.Is(scanErr(err), context.DeadlineExceeded)
@@ -87,7 +95,6 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	defer rows.Close()
 	current := map[string]int64{}
 	nav := catalog.PageNavigation{Cursors: []string{""}}
-	ids := make([]int64, 0, req.Limit)
 	count, skipped := 0, 0
 	previous := int64(0)
 	// windowDone is a requested page filled and its window counted: the
@@ -197,8 +204,17 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 // says more follow instead.
 const numberedAhead = 10
 
-// countBudget is a variable so a test can reach the deep-page path.
+// countBudget is a variable so tests can pin it; SetCountBudget sets it.
 var countBudget = time.Second
+
+// SetCountBudget sets how long a numbered search may count its pages and
+// returns a function that restores the previous budget. It exists for
+// tests outside this package that must not depend on the clock.
+func SetCountBudget(d time.Duration) (restore func()) {
+	old := countBudget
+	countBudget = d
+	return func() { countBudget = old }
+}
 
 // EventNavigation finds actual page boundaries, including the byte limit.
 // It splits at PageBytes, so it matches pages read with the default

@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T04:13:42Z
-updated_at: 2026-11-30T06:04:47Z
+updated_at: 2026-11-30T06:11:25Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -59,6 +59,10 @@ Review follow-up. This supersedes the earlier plan's 'count for countBudget, the
 **agent:claude-code/scoped-search-1** at 2026-11-30T06:04:47Z
 
 Second review follow-up. First, validation no longer clears a request's deep mark, so a page from a numbered link whose count runs out of time hands on a deep cursor; TestNumberedCursorPageStaysDeep covers it. Second, a budget that runs out on hidden rows after the window was counted keeps the numbers and sets More, instead of falling back. Third, whether the count's budget is spent is judged from its own context and the request's deadline, not from the error, so a lookup the driver interrupts with a non-deadline error still falls back. The case of hidden rows past a counted window has no deterministic test; it needs the budget to expire between two rows.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T06:11:25Z
+
+Third review: nothing blocking. Fixed from its minor findings: a page the count already filled keeps its collected visible hits when the budget runs out, instead of re-reading raw rows that may be hidden; the fallback runs only with more than half the count's budget left on the request, otherwise the original error is reported; when more pages follow, the pager no longer pins the last counted page as the end and puts a gap after it; recall.SetCountBudget lets the web test pin the budget. Kept on purpose: 'more available' when the budget runs out on hidden rows after a counted window, since more may follow and the count cannot tell. Pre-existing and left for later: page numbers drift by the number of hits indexed between two requests, because Current is derived from the skipped count.
 
 ## Summary
 
