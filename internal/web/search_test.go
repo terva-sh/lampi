@@ -338,3 +338,23 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 		t.Fatalf("unknown session: %d", w.Code)
 	}
 }
+
+// A search with more pages than are counted says so, and links no last
+// page it does not know.
+func TestSearchPageSaysMorePagesFollow(t *testing.T) {
+	defer recall.SetCountBudget(time.Minute)() // the window, not the clock
+	lake, idp, h, _ := fixture(t)
+	uid := seedSession(t, lake.Catalog, "many")
+	cookie, _ := signIn(t, idp, h)
+	publishEvents(t, lake, uid, 200, func(i int) string { return fmt.Sprintf("needle %d", i) })
+	if err := indexes[lake].Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	body := get(h, "/search?q=needle&limit=5", cookie).Body.String()
+	if !strings.Contains(body, "Page 1 of 11+, more available") || strings.Contains(body, `aria-label="Last page"`) || !strings.Contains(body, `aria-label="Next page"`) {
+		t.Fatalf("more pages: %s", body)
+	}
+	if w := get(h, "/search?q=needle&limit=200", cookie); w.Code != 200 || strings.Contains(w.Body.String(), "more available") || !strings.Contains(w.Body.String(), "Page 1 of 1<") {
+		t.Fatalf("a single page: %d %s", w.Code, w.Body.String())
+	}
+}

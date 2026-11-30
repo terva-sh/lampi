@@ -613,7 +613,9 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 			}
 			d.Search.SessionBehind = req.Session != "" && len(page.Items) == 0 && (page.Coverage.Behind > 0 || page.Coverage.Failed > 0)
 			d.AsOf = page.AsOf
-			if req.Session != "" {
+			// A session search, or a page deeper than the count reached,
+			// has no page numbers and pages forward.
+			if len(nav.Cursors) == 0 {
 				d.Pager = forwardPager(r, page.NextCursor, len(page.Items))
 			} else {
 				d.Pager = pager(r, nav, nil, page.NextCursor)

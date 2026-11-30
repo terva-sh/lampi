@@ -1,5 +1,5 @@
 {{define "pager"}}{{if .Total}}<nav class="pagination" aria-label="Pagination">
-<span class="page-count">Page {{.Current}} of {{.Total}}</span>
+<span class="page-count">Page {{.Current}} of {{.Total}}{{if .More}}+, more available{{end}}</span>
 <div class="page-controls">
 {{if .First}}<a class="button quiet" href="{{.First}}" aria-label="First page">« First</a>{{else}}<span class="button quiet disabled" aria-disabled="true">« First</span>{{end}}
 {{if .Previous}}<a class="button quiet" href="{{.Previous}}" aria-label="Previous page">← Previous</a>{{else}}<span class="button quiet disabled" aria-disabled="true">← Previous</span>{{end}}

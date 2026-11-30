@@ -10,6 +10,9 @@ import (
 type PageNavigation struct {
 	Cursors []string
 	Current int
+	// More says the list goes on past the last cursor: its pages were
+	// not all counted, so there is no last page to link.
+	More bool
 }
 
 // DashboardNavigation reads only ordering keys, never display projections,
