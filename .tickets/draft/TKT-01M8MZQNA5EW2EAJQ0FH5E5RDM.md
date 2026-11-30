@@ -16,17 +16,19 @@ parent: null
 origin: null
 dependencies: []
 blocks_on: none
-references: []
+references:
+  - ref: ticket:TKT-01M8MYN7291F74XV4E68W403XX
+    path: null
 claim: null
 archive: null
 created_at: 2026-11-30T01:04:59Z
-updated_at: 2026-11-30T02:36:34Z
+updated_at: 2026-11-30T02:47:58Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: ""
 updated_by:
   id: agent:claude-code/scoped-search-1
-  name: ""
+  name: Claude Code local agent
 extensions: {}
 ---
 
@@ -51,6 +53,6 @@ A grown file whose size is larger than the cursor's is an append unless `replace
 - the file's identity changed;
 - the cursor already held the appended size of 214 when the poll compared it. That would mean the first poll observed the file after the append, racing `waitTracked`, and then reported an mtime-only difference.
 
-The third would also explain the offset of 0.
+Every replace reports offset 0, so the offset does not tell these apart.
 
 Found while releasing v0.13.0 (TKT-01M8MYN7291F74XV4E68W403XX, "Release v0.13.0: MCP recall fixes, tag and notes"). The failure stopped the release before anything was published.
