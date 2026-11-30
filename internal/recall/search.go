@@ -188,8 +188,10 @@ const (
 	TermUnknown  = "unknown"
 )
 
-// ErrQueryTooBroad is a query with a term too short for the index that
-// ran out of time checking it on every event the other terms matched.
+// ErrQueryTooBroad is a search that ran out of time on a term matching
+// too many events: one too short for the index, checked on every event
+// the other terms matched, or, within one session, one so common across
+// the lake that walking its matches took the whole budget.
 var ErrQueryTooBroad = errors.New("recall: a short term made the search too broad")
 
 // searchCursorVersion is 2 since queries became terms
@@ -240,9 +242,23 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	if err != nil {
 		return page, err
 	}
-	// A numbered page's ids were already narrowed to the scope, and its
-	// caller shows coverage only to a caller that reads every bay.
-	if req.ids == nil && !req.Scope.All() {
+	switch {
+	case req.Session != "":
+		// A session outside the scope is not found, as it is for every
+		// read of one session, rather than an empty page. Inside it, the
+		// session filter is the narrowing, and coverage is that session's,
+		// so a caller can tell an unindexed session from no matches.
+		if err := x.reader.inScope(ctx, req.Scope, req.Session); err != nil {
+			return page, err
+		}
+		cov, err := x.scopeCoverage(ctx, []string{req.Session})
+		if err != nil {
+			return page, err
+		}
+		page.Coverage = cov
+	case req.ids == nil && !req.Scope.All():
+		// A numbered page's ids were already narrowed to the scope, and
+		// its caller shows coverage only to a caller that reads every bay.
 		if err := x.narrow(ctx, &req); err != nil {
 			return page, err
 		}
@@ -254,16 +270,9 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		}
 		page.Coverage = cov
 	}
-	if req.Session != "" {
-		// A session outside the scope is not found, as it is for every
-		// read of one session, rather than an empty page.
-		if err := x.reader.inScope(ctx, req.Scope, req.Session); err != nil {
-			return page, err
-		}
-	}
 	fp := req.fingerprint()
 	terms, _ := parseQuery(req.Query)
-	tooBroad := func(err error) error { return tooBroadErr(terms, scanErr(err)) }
+	tooBroad := func(err error) error { return searchErr(req, terms, err) }
 	req.deadline = scanDeadline(ctx)
 	q, args := searchSQLTerms(req, terms, before)
 	rows, err := x.db.QueryContext(ctx, q, args...)
@@ -358,6 +367,18 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		page.Terms = x.probeTerms(ctx, req, terms)
 	}
 	return page, nil
+}
+
+// searchErr is the error a search scan reports: the guard's failure as
+// a deadline, and a deadline as ErrQueryTooBroad where a term is the
+// likely cause. A session search with text walks the term's whole
+// doclist, so a term common across the lake is what runs out of time.
+func searchErr(req SearchRequest, terms []queryTerm, err error) error {
+	err = scanErr(err)
+	if req.Session != "" && ftsMatch(terms) != "" && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrQueryTooBroad) {
+		return fmt.Errorf("%w: %w", ErrQueryTooBroad, err)
+	}
+	return tooBroadErr(terms, err)
 }
 
 // tooBroadErr turns a timeout of a query with a short term into

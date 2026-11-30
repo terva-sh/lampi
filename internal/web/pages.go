@@ -582,7 +582,7 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 			}
 			d.AsOf = page.AsOf
 			if req.Session != "" {
-				d.Pager = forwardPager(r, page.NextCursor)
+				d.Pager = forwardPager(r, page.NextCursor, len(page.Items))
 			} else {
 				d.Pager = pager(r, nav, nil, page.NextCursor)
 			}

@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -253,8 +255,28 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 	}
 	w = get(h, "/search?q=needle&limit=2&session="+uid, cookie)
 	body = w.Body.String()
-	if w.Code != 200 || !strings.Contains(body, "in transcript order") || strings.Contains(body, "More in this session") || !strings.Contains(body, "More available") || !strings.Contains(body, "Search all sessions") {
+	if w.Code != 200 || !strings.Contains(body, "in transcript order") || strings.Contains(body, "More in this session") || !strings.Contains(body, "2 shown, more available") || !strings.Contains(body, "Search all sessions") || strings.Contains(body, "First page") {
 		t.Fatalf("session search: %d %s", w.Code, body)
+	}
+	// The form keeps the session, so changing the text stays within it.
+	if !strings.Contains(body, `<input type="hidden" name="session" value="`+uid+`">`) {
+		t.Fatalf("the form drops the session: %s", body)
+	}
+	// The next page links back to the first.
+	next := regexp.MustCompile(`href="(/search\?[^"]*cursor=[^"]*)" aria-label="Next page"`).FindStringSubmatch(body)
+	if next == nil {
+		t.Fatalf("no next link: %s", body)
+	}
+	w = get(h, html.UnescapeString(next[1]), cookie)
+	if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, `aria-label="First page"`) || !strings.Contains(body, "2 shown, more available") {
+		t.Fatalf("second page: %d %s", w.Code, body)
+	}
+	// session_uid is accepted as the parameter's name, but not with session.
+	if w := get(h, "/api/web/v1/search?q=needle&session_uid="+uid, cookie); w.Code != 200 {
+		t.Fatalf("session_uid alias: %d", w.Code)
+	}
+	if w := get(h, "/api/web/v1/search?q=needle&session_uid="+uid+"&session="+uid, cookie); w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"session_uid"`) {
+		t.Fatalf("both names: %d %s", w.Code, w.Body.String())
 	}
 	if i, j := strings.Index(body, "#0<"), strings.Index(body, "#1<"); i < 0 || j < 0 || i > j {
 		t.Fatalf("not in transcript order: %s", body)

@@ -1,6 +1,7 @@
 package recall
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
@@ -90,6 +91,26 @@ func TestSearchWithinOneSession(t *testing.T) {
 	p = search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle filler", Session: b})
 	if len(p.Items) != 0 || len(p.Terms) != 2 || p.Terms[0].Status != TermMatches || p.Terms[1].Status != TermNoMatch {
 		t.Fatalf("zero hits in a session: %+v", p)
+	}
+	// Coverage is the one session's, for any scope that reads it.
+	for _, scope := range []catalog.Scope{catalog.AllBays(), catalog.AllBays().OnlySessions([]string{a, b})} {
+		p := search(t, x, SearchRequest{Scope: scope, Query: "needle", Session: a})
+		if p.Coverage.Ready != 1 || p.Coverage.Indexed != 1 {
+			t.Fatalf("session coverage: %+v", p.Coverage)
+		}
+	}
+	// A session search that runs out of time on a common term says the
+	// query is too broad, short term or not; a session search with no
+	// text, and an unlimited one, do not.
+	terms, _ := parseQuery("needle")
+	if err := searchErr(SearchRequest{Session: a, Query: "needle"}, terms, context.DeadlineExceeded); !errors.Is(err, ErrQueryTooBroad) || !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("session timeout: %v", err)
+	}
+	if err := searchErr(SearchRequest{Session: a, EventType: "message"}, nil, context.DeadlineExceeded); errors.Is(err, ErrQueryTooBroad) {
+		t.Fatalf("session without text: %v", err)
+	}
+	if err := searchErr(SearchRequest{Query: "needle"}, terms, context.DeadlineExceeded); errors.Is(err, ErrQueryTooBroad) {
+		t.Fatalf("unlimited search: %v", err)
 	}
 	// The dashboard's numbered path pages a session forward, uncounted.
 	p, nav, err := x.SearchNumbered(t.Context(), SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 2})
