@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"terva.sh/lampi/internal/catalog"
 	"terva.sh/lampi/internal/config"
@@ -522,7 +523,7 @@ var errSearchOff = errors.New("web: search is not enabled")
 // day.
 func parseSearch(q url.Values) (recall.SearchRequest, error) {
 	var req recall.SearchRequest
-	if err := checkParams(q, "q", "harness", "project", "unlinked", "since", "until", "limit", "cursor", "event_type", "actor", "tool", "tool_error", "raw_type"); err != nil {
+	if err := checkParams(q, "q", "harness", "project", "unlinked", "since", "until", "limit", "cursor", "event_type", "actor", "tool", "tool_error", "raw_type", "session", "session_uid"); err != nil {
 		return req, err
 	}
 	req.Query = q.Get("q")
@@ -533,6 +534,21 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 	req.Actor = q.Get("actor")
 	req.ToolName = q.Get("tool")
 	req.RawType = q.Get("raw_type")
+	// session_uid is the name every other tool uses for a session, and
+	// the name a hit carries, so it is accepted too, but not both.
+	name := "session"
+	req.Session = q.Get("session")
+	if q.Has("session_uid") {
+		if q.Has("session") {
+			return req, &recall.FilterError{Param: "session_uid"}
+		}
+		name, req.Session = "session_uid", q.Get("session_uid")
+	}
+	// Present but empty is refused, not read as no session: a search
+	// meant for one session must not quietly widen to every session.
+	if (q.Has(name) && req.Session == "") || (req.Session != "" && (!recall.ValidSessionUID(req.Session) || strings.ContainsFunc(req.Session, func(r rune) bool { return r >= utf8.RuneSelf }))) {
+		return req, &recall.FilterError{Param: name}
+	}
 	switch q.Get("tool_error") {
 	case "":
 	case "true", "false":

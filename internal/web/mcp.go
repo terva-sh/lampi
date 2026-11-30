@@ -262,15 +262,21 @@ func (s *Server) mcpAudit(limits *mcpLimits) mcp.Middleware {
 
 // mcpArgs is a call's arguments as its browser route's query, and the
 // session it names. The session is a path segment of the events and
-// excerpt and diagnosis routes. Search, tool_stats and diagnose_lake
-// have no session filter, so there it stays an argument their parsers
-// refuse, rather than being dropped (review 2103).
+// excerpt and diagnosis routes. Search takes session_uid as a query
+// filter instead, so for it the argument stays in the query; tool_stats
+// and diagnose_lake have no session filter, so there it stays an
+// argument their parsers refuse, rather than being dropped (review 2103).
 func mcpArgs(tool string, args json.RawMessage) (uid string, q url.Values, err error) {
 	if previewTool(tool) {
 		q, err = previewAuditArgs(args)
 		return "", q, err
 	}
 	q, err = mcpQuery(args)
+	// The search route also takes session, but the tool names it
+	// session_uid only, so the audit line always records the session.
+	if tool == "search" && q.Has("session") && err == nil {
+		err = recall.ErrInvalid
+	}
 	// A wrong type is named only when the tool has an argument of that
 	// name: any other name could be anything, and is not echoed.
 	// An unknown name is reported first, whatever else is wrong, so the
@@ -445,10 +451,10 @@ var mcpHints = map[string]string{
 	"invalid_filters_or_cursor": "A metadata filter or cursor is invalid. Use the same filters, page limit and access scope that produced the cursor, or restart enumeration without a cursor.",
 	"invalid_request":           "An argument is missing, unknown, out of range or of the wrong type; param names it when the lake can tell which one, but never an argument name the tool does not take, so check the names against the tool's schema when there is no param. Text needs at least 3 characters unless a filter is given; limits run from 1 to 200; dates are RFC 3339 or YYYY-MM-DD in UTC; a cursor goes with the same other arguments that produced it.",
 	"not_found":                 "No session with this uid is readable with this token.",
-	"generation_changed":        "The session was normalized again after gen or the cursor was read. Call again without gen and cursor.",
+	"generation_changed":        "The session was normalized again after the cursor (or gen) was read. Call again without cursor, and without gen where the tool takes one.",
 	"transcript_unavailable":    "The session has no readable normalized transcript; state says why.",
 	"search_unavailable":        "This lake has no search index.",
-	"query_too_broad":           "A term under 3 characters is checked on every event the other terms match, and that ran out of time. Quote the words as one phrase, such as \"go test -v\", or add a longer term.",
+	"query_too_broad":           "The search ran out of time on a term that matches too many events: a word under 3 characters, which is checked on every event the other words match, or, within one session, a word common across the lake. Quote words into one phrase, such as \"go test -v\", or use a rarer or longer word. If the words are already rare, the lake may be busy: try again shortly.",
 	"read_unavailable":          "The read ran out of time. Narrow it with filters, a project or a time range.",
 	"read_failed":               "The lake could not read. Try again later.",
 	"too_many_values":           "The statistics would read too many tool rows or distinct tools. Narrow them with a shorter range, a harness or a project.",
@@ -503,6 +509,8 @@ func mcpAuditDetail(i int, uid string, q url.Values) string {
 			v = strconv.Itoa(len(v)) + "B"
 		case k == "cursor":
 			v = "yes"
+		case k == "session_uid" && !auditSafe.MatchString(v):
+			v = "invalid"
 		case len(v) > 256:
 			v = strconv.Itoa(len(v)) + "B"
 		}
@@ -555,23 +563,24 @@ var mcpTools = []*mcp.Tool{
 		Title: "Search past sessions",
 		Description: "Search the normalized events of past agent sessions from every machine and project that uploaded to this lake. " +
 			"Give text, filters, or both. Every word must appear in one event, in any order; quote an exact phrase and put - before a word or phrase to exclude it. " +
-			"With no hits, terms says which words match on their own. Hits come newest indexed first. Each names its session, generation and position, " +
+			"With no hits, terms says which words match on their own. Hits come newest indexed first, or in transcript order with session. Each names its session, generation and position, " +
 			"with a snippet around the match and a link to the event in the lake's viewer. A page can hold fewer hits than limit; " +
 			"continue with next_cursor while it is not empty. Read around a hit with read_events.",
 		InputSchema: object(nil, map[string]any{
-			"q":          prop("string", "Words that must all appear in one event's text, in any order, ignoring case, such as web view. \"exact phrase\" matches the words together, and -word or -\"phrase\" excludes. Each word is literal text, operators included. A word needs 3 characters; a shorter one such as -v only narrows the others, so quote it into a phrase: \"go test -v\". Optional when a filter is given."),
-			"harness":    prop("string", "Only sessions from this harness, such as claude, codex, opencode, cursor or grok."),
-			"project":    prop("string", "Only sessions in this project, by the project_id a hit carries."),
-			"unlinked":   prop("boolean", "Only sessions linked to no project."),
-			"since":      prop("string", "Only events recorded at or after this UTC time, as RFC 3339 or YYYY-MM-DD."),
-			"until":      prop("string", "Only events recorded before this UTC time, as RFC 3339 or YYYY-MM-DD. A date alone covers that whole day."),
-			"event_type": enumProp("Only events of this type.", recall.EventTypes),
-			"actor":      enumProp("Only events from this actor.", recall.Actors),
-			"tool":       prop("string", "Only tool calls and results of this tool, named exactly as recorded, such as Bash."),
-			"tool_error": prop("boolean", "Only tool results that failed (true) or succeeded (false), as the harness recorded it."),
-			"raw_type":   prop("string", "Only events whose harness record type is exactly this."),
-			"limit":      intProp("Hits per page. The default is 50.", 1, recall.SearchMaxLimit),
-			"cursor":     prop("string", "next_cursor from the previous page. Give the same other arguments."),
+			"q":           prop("string", "Words that must all appear in one event's text, in any order, ignoring case, such as web view. \"exact phrase\" matches the words together, and -word or -\"phrase\" excludes. Each word is literal text, operators included. A word needs 3 characters; a shorter one such as -v only narrows the others, so quote it into a phrase: \"go test -v\". Optional when a filter is given."),
+			"harness":     prop("string", "Only sessions from this harness, such as claude, codex, opencode, cursor or grok."),
+			"project":     prop("string", "Only sessions in this project, by the project_id a hit carries."),
+			"session_uid": prop("string", "Only this session, by the session_uid a hit carries. Hits then come in transcript order, earliest first, so you can see where in a session something happened. A session the token cannot read is not_found."),
+			"unlinked":    prop("boolean", "Only sessions linked to no project."),
+			"since":       prop("string", "Only events recorded at or after this UTC time, as RFC 3339 or YYYY-MM-DD."),
+			"until":       prop("string", "Only events recorded before this UTC time, as RFC 3339 or YYYY-MM-DD. A date alone covers that whole day."),
+			"event_type":  enumProp("Only events of this type.", recall.EventTypes),
+			"actor":       enumProp("Only events from this actor.", recall.Actors),
+			"tool":        prop("string", "Only tool calls and results of this tool, named exactly as recorded, such as Bash."),
+			"tool_error":  prop("boolean", "Only tool results that failed (true) or succeeded (false), as the harness recorded it."),
+			"raw_type":    prop("string", "Only events whose harness record type is exactly this."),
+			"limit":       intProp("Hits per page. The default is 50.", 1, recall.SearchMaxLimit),
+			"cursor":      prop("string", "next_cursor from the previous page. Give the same other arguments."),
 		}),
 		Annotations: readOnly,
 	},

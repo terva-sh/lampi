@@ -57,6 +57,11 @@ type SearchRequest struct {
 	RawType   string
 	Limit     int
 	Cursor    string
+	// Session limits hits to one session, by uid, and returns them in
+	// transcript order, earliest first, instead of newest indexed first
+	// (TKT-01M3S9TWQ40PY6XYSHJZQNJCSC). A session outside Scope is
+	// ErrNotFound, as for every other read of one session.
+	Session string `json:",omitempty"`
 	// Scope drops hits in sessions the caller does not read, before the
 	// page limit, so a page is not emptied by newer hits elsewhere. The
 	// zero Scope reads nothing. A page can still hold fewer hits than
@@ -71,9 +76,20 @@ type SearchRequest struct {
 	scopeUIDs string
 	// scopeList is the same uids, for coverage.
 	scopeList []string
-	// deadline is the read deadline in Unix nanoseconds that the query's
-	// per-row guard enforces, or 0 for none.
+	// deadline is the read deadline that the query's per-row guard
+	// enforces, or 0 for none.
 	deadline int64
+	// afterPos continues a session search after this position, when
+	// afterSet, in generation afterGen.
+	afterPos int64
+	afterGen int64
+	afterSet bool
+	// unordered drops a session search's transcript order, for a probe
+	// that only asks whether a row exists.
+	unordered bool
+	// retried marks a first session page read again once, after its
+	// session moved to a new generation during the first read.
+	retried bool
 }
 
 // narrow resolves req.Scope to the sessions it reads, for searchSQL.
@@ -179,8 +195,10 @@ const (
 	TermUnknown  = "unknown"
 )
 
-// ErrQueryTooBroad is a query with a term too short for the index that
-// ran out of time checking it on every event the other terms matched.
+// ErrQueryTooBroad is a search that ran out of time on a term matching
+// too many events: one too short for the index, checked on every event
+// the other terms matched, or, within one session, one so common across
+// the lake that walking its matches took the whole budget.
 var ErrQueryTooBroad = errors.New("recall: a short term made the search too broad")
 
 // searchCursorVersion is 2 since queries became terms
@@ -189,10 +207,16 @@ var ErrQueryTooBroad = errors.New("recall: a short term made the search too broa
 // refused rather than honoured.
 const searchCursorVersion = 2
 
+// searchCursor continues a page: before a doc id, newest indexed first,
+// or, for a session search, after a position in transcript order.
 type searchCursor struct {
 	V      int    `json:"v"`
 	Filter string `json:"f"`
-	Before int64  `json:"b"`
+	Before int64  `json:"b,omitempty"`
+	After  *int64 `json:"a,omitempty"`
+	// Gen is the session's indexed generation a session cursor was read
+	// in. A position means nothing in another generation.
+	Gen int64 `json:"g,omitempty"`
 }
 
 func (req SearchRequest) fingerprint() string {
@@ -228,9 +252,44 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	if err != nil {
 		return page, err
 	}
-	// A numbered page's ids were already narrowed to the scope, and its
-	// caller shows coverage only to a caller that reads every bay.
-	if req.ids == nil && !req.Scope.All() {
+	switch {
+	case req.Session != "":
+		// A session outside the scope is not found, as it is for every
+		// read of one session, rather than an empty page. Inside it, the
+		// session filter is the narrowing, and coverage is that session's,
+		// so a caller can tell an unindexed session from no matches.
+		if err := x.reader.inScope(ctx, req.Scope, req.Session); err != nil {
+			return page, err
+		}
+		// A next page continues by position, which holds only within the
+		// generation the cursor was read in: published and indexed. The
+		// page query also requires that generation, so a reindex between
+		// this check and the query cannot mix two transcripts.
+		if req.afterSet {
+			if changed, err := x.sessionMoved(ctx, req.Session, req.afterGen); err != nil || changed {
+				if err == nil {
+					err = ErrGenerationChanged
+				}
+				return page, err
+			}
+		}
+		cov, err := x.sessionCoverage(ctx, req.Session)
+		if err != nil {
+			return page, err
+		}
+		page.Coverage = cov
+		// A session not ready, or not yet indexed at its published
+		// generation, has no rows a search would show: answer an empty
+		// page whose coverage says so, rather than a cursor bound to a
+		// generation already replaced, whose next page could only fail.
+		// Generation alone decides, as the hit filter does; a head that
+		// lags with the same generation still searches.
+		if searchable, err := x.sessionSearchable(ctx, req.Session); err != nil || !searchable {
+			return page, err
+		}
+	case req.ids == nil && !req.Scope.All():
+		// A numbered page's ids were already narrowed to the scope, and
+		// its caller shows coverage only to a caller that reads every bay.
 		if err := x.narrow(ctx, &req); err != nil {
 			return page, err
 		}
@@ -244,7 +303,7 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	}
 	fp := req.fingerprint()
 	terms, _ := parseQuery(req.Query)
-	tooBroad := func(err error) error { return tooBroadErr(terms, scanErr(err)) }
+	tooBroad := func(err error) error { return searchErr(req, terms, err) }
 	req.deadline = scanDeadline(ctx)
 	q, args := searchSQLTerms(req, terms, before)
 	rows, err := x.db.QueryContext(ctx, q, args...)
@@ -290,6 +349,17 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	if more {
 		hits = hits[:req.Limit]
 	}
+	// An unfilled next page may mean the session moved to a new
+	// generation during the read, which the page query left out: say so
+	// rather than end early.
+	if req.afterSet && !more {
+		if changed, err := x.sessionMoved(ctx, req.Session, req.afterGen); err != nil || changed {
+			if err == nil {
+				err = ErrGenerationChanged
+			}
+			return page, err
+		}
+	}
 	current := map[string]int64{}
 	labels := map[string]catalog.SessionSummary{}
 	for _, f := range hits {
@@ -325,14 +395,92 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 			page.Items = append(page.Items, f.hit)
 		}
 	}
+	// Within one session, a dropped row means the session moved to a new
+	// generation during the read, so a cursor built from these rows
+	// could only fail. Answer as for a session not yet searchable.
+	if req.Session != "" && len(page.Items) < len(hits) {
+		page.Items = []Hit{}
+		if page.Coverage, err = x.sessionCoverage(ctx, req.Session); err != nil {
+			return page, err
+		}
+		if req.afterSet {
+			// A reader paging the old generation, unless the session is
+			// gone or out of scope, which is not found.
+			if err := x.reader.inScope(ctx, req.Scope, req.Session); err != nil {
+				return page, err
+			}
+			return page, ErrGenerationChanged
+		}
+		// A first page whose session is already indexed at its new
+		// generation reads it once more; otherwise it reports the
+		// session as not searchable yet, and the reader can search again.
+		if page.Coverage.Indexed > 0 && !req.retried {
+			req.retried = true
+			return x.Search(ctx, req)
+		}
+		if page.Coverage.Behind == 0 && page.Coverage.Failed == 0 {
+			page.Coverage.Behind, page.Coverage.Indexed = 1, 0
+		}
+		return page, nil
+	}
 	if more {
-		page.NextCursor = x.reader.signBody(searchCursor{V: searchCursorVersion, Filter: fp, Before: hits[len(hits)-1].id})
+		last := hits[len(hits)-1]
+		c := searchCursor{V: searchCursorVersion, Filter: fp, Before: last.id}
+		if req.Session != "" {
+			pos := last.hit.Position
+			c = searchCursor{V: searchCursorVersion, Filter: fp, After: &pos, Gen: last.hit.Generation}
+		}
+		page.NextCursor = x.reader.signBody(c)
 	}
 	// A numbered page reports terms itself, from its own count.
-	if len(page.Items) == 0 && !more && before < 0 && req.ids == nil && len(terms) > 1 {
+	if len(page.Items) == 0 && !more && before < 0 && !req.afterSet && req.ids == nil && len(terms) > 1 {
 		page.Terms = x.probeTerms(ctx, req, terms)
 	}
 	return page, nil
+}
+
+// sessionSearchable reports whether uid is published and indexed at the
+// same generation, which is what lets its rows be shown.
+func (x *Index) sessionSearchable(ctx context.Context, uid string) (bool, error) {
+	pub, err := x.reader.publication(ctx, uid)
+	if err != nil || pub.State != "ready" {
+		return false, err
+	}
+	moved, err := x.sessionMoved(ctx, uid, pub.Gen)
+	return !moved, err
+}
+
+// sessionMoved reports whether uid is no longer published and indexed
+// at generation gen.
+func (x *Index) sessionMoved(ctx context.Context, uid string, gen int64) (bool, error) {
+	pub, err := x.reader.publication(ctx, uid)
+	if errors.Is(err, ErrNotFound) {
+		return true, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if pub.State != "ready" || pub.Gen != gen {
+		return true, nil
+	}
+	var indexed int64
+	err = x.db.QueryRowContext(ctx, `SELECT gen FROM indexed WHERE session_uid=?`, uid).Scan(&indexed)
+	if errors.Is(err, sql.ErrNoRows) {
+		return true, nil
+	}
+	return err == nil && indexed != gen, err
+}
+
+// searchErr is the error a search scan reports: the guard's failure as
+// a deadline, and a deadline as ErrQueryTooBroad where a term is the
+// likely cause. A session search with text walks the term's whole
+// doclist, so a term common across the lake is what runs out of time.
+func searchErr(req SearchRequest, terms []queryTerm, err error) error {
+	err = scanErr(err)
+	if req.Session != "" && ftsMatch(terms) != "" && errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, ErrQueryTooBroad) {
+		return fmt.Errorf("%w: %w", ErrQueryTooBroad, err)
+	}
+	return tooBroadErr(terms, err)
 }
 
 // tooBroadErr turns a timeout of a query with a short term into
@@ -375,15 +523,27 @@ func (req *SearchRequest) validate(reader *Reader) (int64, error) {
 	if err := req.Filter().Validate(); err != nil {
 		return -1, err
 	}
+	if req.Session != "" && !validUID(req.Session) {
+		return -1, invalid("session")
+	}
 	fp := req.fingerprint()
 	var before int64 = -1
 	if req.Cursor != "" {
 		var c searchCursor
 		body, err := reader.verifySigned(req.Cursor)
-		if err != nil || json.Unmarshal(body, &c) != nil || c.V != searchCursorVersion || c.Filter != fp || c.Before <= 0 {
+		if err != nil || json.Unmarshal(body, &c) != nil || c.V != searchCursorVersion || c.Filter != fp {
 			return -1, invalid("cursor")
 		}
-		before = c.Before
+		// The fingerprint binds the session, so the cursor's kind must
+		// match the request's.
+		switch {
+		case req.Session != "" && c.After != nil && *c.After >= 0 && c.Before == 0:
+			req.afterPos, req.afterGen, req.afterSet = *c.After, c.Gen, true
+		case req.Session == "" && c.After == nil && c.Before > 0:
+			before = c.Before
+		default:
+			return -1, invalid("cursor")
+		}
 	}
 	return before, nil
 }
@@ -443,6 +603,9 @@ func (x *Index) probe(ctx context.Context, req SearchRequest, t queryTerm, live 
 	ctx, cancel := context.WithTimeout(ctx, probeBudget)
 	defer cancel()
 	req.deadline = scanDeadline(ctx)
+	// Existence needs no order: unsorted, a session probe stops at the
+	// first matches instead of sorting the term's whole doclist.
+	req.unordered = true
 	q, args := searchSQLTerms(req, []queryTerm{t}, -1)
 	rows, err := x.db.QueryContext(ctx, q, args...)
 	if err != nil {
@@ -531,7 +694,32 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 		where = append(where, "+d.session_uid IN (SELECT value FROM json_each(?))")
 		args = append(args, req.scopeUIDs)
 	}
-	if match := ftsMatch(terms); match != "" {
+	order := key + " DESC"
+	match := ftsMatch(terms)
+	if req.Session != "" {
+		// Transcript order. With text, FTS5 still drives: the session is
+		// a filter (the unary plus keeps it from being an index choice),
+		// and only that session's matches are sorted. Driving from
+		// docs_session and testing the match per row costs a walk of the
+		// term's whole doclist on every row, which on a lake of 2.8M
+		// events took a minute or more for a rare term
+		// (TKT-01M3S9TWGZBF1SCKTKTE976ABH). Without text, docs_session
+		// already holds the session in position order.
+		if !req.unordered {
+			order = "d.pos ASC"
+		}
+		if match != "" {
+			where = append(where, "+d.session_uid=?")
+		} else {
+			where = append(where, "d.session_uid=?")
+		}
+		args = append(args, req.Session)
+		if req.afterSet {
+			where = append(where, "d.pos>?", "i.gen=?")
+			args = append(args, req.afterPos, req.afterGen)
+		}
+	}
+	if match != "" {
 		where = append(where, "fts MATCH ?")
 		args = append(args, match)
 		// A term the trigram index cannot match is a substring test on
@@ -548,8 +736,11 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 			where = append(where, "d.content "+op+" ? ESCAPE '\\'")
 			args = append(args, likePattern(t.Text))
 		}
+	} else if req.Session != "" {
+		from, order = `docs d INDEXED BY docs_session`, "d.pos ASC"
 	} else {
 		from, key = `docs d`, "d.id"
+		order = key + " DESC"
 	}
 	if before > 0 {
 		where = append(where, key+"<?")
@@ -588,7 +779,7 @@ func searchSQLTerms(req SearchRequest, terms []queryTerm, before int64) (string,
 	args = append(args, req.Limit+1)
 	q := `SELECT d.id,d.session_uid,i.gen,d.pos,d.harness,d.project_id,d.event_type,d.actor,d.tool_name,d.tool_error,d.recorded_ns,d.content
 		FROM ` + from + ` JOIN indexed i ON i.session_uid=d.session_uid
-		WHERE ` + strings.Join(append(where, "1=1"), " AND ") + ` ORDER BY ` + key + ` DESC LIMIT ?`
+		WHERE ` + strings.Join(append(where, "1=1"), " AND ") + ` ORDER BY ` + order + ` LIMIT ?`
 	return q, args
 }
 

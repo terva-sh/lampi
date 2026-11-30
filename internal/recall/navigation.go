@@ -21,6 +21,12 @@ type eventNavigationKey struct {
 // It reads content only for the selected page; API keyset paging is unchanged.
 func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPage, catalog.PageNavigation, error) {
 	var page SearchPage
+	// A session search pages forward in transcript order with no count,
+	// so it has no numbered pages.
+	if req.Session != "" {
+		page, err := x.Search(ctx, req)
+		return page, catalog.PageNavigation{}, err
+	}
 	before, err := req.validate(x.reader)
 	if err != nil {
 		return page, catalog.PageNavigation{}, err

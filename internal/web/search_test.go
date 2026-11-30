@@ -4,9 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"html"
 	"log/slog"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -232,5 +234,107 @@ func TestQueryTooBroadIsNotATimeout(t *testing.T) {
 	}
 	if _, body := failure(context.DeadlineExceeded); body["error"] != "read_unavailable" {
 		t.Fatalf("timeout: %v", body)
+	}
+}
+
+// A search limited to one session lists its hits in transcript order,
+// pages forward with no count, and links back to every session; each
+// hit of an unlimited search links its own session's search.
+func TestSearchPageWithinOneSession(t *testing.T) {
+	lake, idp, h, _ := fixture(t)
+	uid := seedSession(t, lake.Catalog, "walked")
+	cookie, _ := signIn(t, idp, h)
+	publishEvents(t, lake, uid, 6, func(i int) string { return fmt.Sprintf("needle %d", i) })
+	if err := indexes[lake].Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w := get(h, "/search?q=needle&limit=2", cookie)
+	body := w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, "Most recently indexed first.") || !strings.Contains(body, "More in this session") || !strings.Contains(body, "session="+uid) {
+		t.Fatalf("unlimited search: %d %s", w.Code, body)
+	}
+	w = get(h, "/search?q=needle&limit=2&session="+uid, cookie)
+	body = w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, "in transcript order") || strings.Contains(body, "More in this session") || !strings.Contains(body, "2 on this page, more available") || !strings.Contains(body, "Search all sessions") || strings.Contains(body, "First page") {
+		t.Fatalf("session search: %d %s", w.Code, body)
+	}
+	// The form keeps the session, so changing the text stays within it.
+	if !strings.Contains(body, `<input type="hidden" name="session" value="`+uid+`">`) {
+		t.Fatalf("the form drops the session: %s", body)
+	}
+	// The next page links back to the first.
+	next := regexp.MustCompile(`href="(/search\?[^"]*cursor=[^"]*)" aria-label="Next page"`).FindStringSubmatch(body)
+	if next == nil {
+		t.Fatalf("no next link: %s", body)
+	}
+	w = get(h, html.UnescapeString(next[1]), cookie)
+	if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, `aria-label="First page"`) || !strings.Contains(body, "2 on this page, more available") {
+		t.Fatalf("second page: %d %s", w.Code, body)
+	}
+	// session_uid is accepted as the parameter's name, but not with session.
+	if w := get(h, "/api/web/v1/search?q=needle&session_uid="+uid, cookie); w.Code != 200 {
+		t.Fatalf("session_uid alias: %d", w.Code)
+	}
+	if w := get(h, "/api/web/v1/search?q=needle&session_uid="+uid+"&session="+uid, cookie); w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"session_uid"`) {
+		t.Fatalf("both names: %d %s", w.Code, w.Body.String())
+	}
+	if i, j := strings.Index(body, "#0<"), strings.Index(body, "#1<"); i < 0 || j < 0 || i > j {
+		t.Fatalf("not in transcript order: %s", body)
+	}
+	// Opened with session_uid, the page leaves the session the same way.
+	w = get(h, "/search?q=needle&session_uid="+uid, cookie)
+	body = w.Body.String()
+	if w.Code != 200 || !strings.Contains(body, `<input type="hidden" name="session" value="`+uid+`">`) || !strings.Contains(body, `href="/search?q=needle">Search all sessions`) {
+		t.Fatalf("session_uid page: %d %s", w.Code, body)
+	}
+	// Everything on one page still says how many hits it holds.
+	if body := get(h, "/search?q=needle&session="+uid, cookie).Body.String(); !strings.Contains(body, "6 on this page") || strings.Contains(body, "more available") {
+		t.Fatalf("one page: %s", body)
+	}
+	// A refused session search keeps the session and says so.
+	w = get(h, "/search?q=ab&session="+uid, cookie)
+	body = w.Body.String()
+	if w.Code != 400 || !strings.Contains(body, "This search is within session") || !strings.Contains(body, `name="session" value="`+uid+`"`) {
+		t.Fatalf("refused session search: %d %s", w.Code, body)
+	}
+	// An empty session is refused, not read as every session.
+	for _, name := range []string{"session", "session_uid"} {
+		if w := get(h, "/api/web/v1/search?q=needle&"+name+"=", cookie); w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"`+name+`"`) {
+			t.Fatalf("empty %s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
+	// A malformed session is refused and never shown as one.
+	if w := get(h, "/search?q=needle&session="+url.QueryEscape("éééééé"), cookie); w.Code != 400 || strings.Contains(w.Body.String(), "This search is within session") {
+		t.Fatalf("malformed session banner: %d %s", w.Code, w.Body.String())
+	}
+	// A bad uid names the parameter it came in.
+	if w := get(h, "/api/web/v1/search?q=needle&session_uid=..%2Fx", cookie); w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"session_uid"`) {
+		t.Fatalf("bad session_uid: %d %s", w.Code, w.Body.String())
+	}
+	// A session normalized again between pages says so on the page.
+	first := get(h, "/search?q=needle&limit=2&session="+uid, cookie).Body.String()
+	nextLink := regexp.MustCompile(`href="(/search\?[^"]*cursor=[^"]*)" aria-label="Next page"`).FindStringSubmatch(first)
+	if nextLink == nil {
+		t.Fatal("no next link")
+	}
+	publishEvents(t, lake, uid, 8, func(i int) string { return fmt.Sprintf("needle again %d", i) })
+	if err := indexes[lake].Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Published but not indexed yet: a fresh session search says so,
+	// with no Next link and no lake-wide coverage.
+	publishEvents(t, lake, uid, 7, func(i int) string { return fmt.Sprintf("needle once more %d", i) })
+	if body := get(h, "/search?q=needle&session="+uid, cookie).Body.String(); !strings.Contains(body, "This session is not searchable yet") || strings.Contains(body, `aria-label="Next page"`) || strings.Contains(body, "Searching ") {
+		t.Fatalf("index behind: %s", body)
+	}
+	if err := indexes[lake].Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	w = get(h, html.UnescapeString(nextLink[1]), cookie)
+	if body := w.Body.String(); w.Code != 409 || !strings.Contains(body, "The session changed while you paged") || !strings.Contains(body, "Start this search again") {
+		t.Fatalf("moved session: %d %s", w.Code, body)
+	}
+	if w := get(h, "/search?q=needle&session=no-such-session", cookie); w.Code != 404 || !strings.Contains(w.Body.String(), "That session is not readable") {
+		t.Fatalf("unknown session: %d", w.Code)
 	}
 }

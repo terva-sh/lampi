@@ -509,6 +509,45 @@ func (x *Index) scopeCoverage(ctx context.Context, uids []string) (Coverage, err
 	return cov, nil
 }
 
+// sessionCoverage is scopeCoverage for one session, from its own
+// publication and index rows rather than a listing of the lake. A
+// session still normalizing counts as behind, so a caller can tell "not
+// searchable yet" from "no matches"; one with no publication is
+// ErrNotFound. Indexed means indexed at the published generation, the
+// test that decides whether its rows are shown (sessionSearchable): a
+// head that lags within the same generation still searches.
+func (x *Index) sessionCoverage(ctx context.Context, uid string) (Coverage, error) {
+	cov := Coverage{LastReconcile: x.Coverage().LastReconcile}
+	pub, err := x.reader.publication(ctx, uid)
+	if err != nil {
+		return cov, err
+	}
+	if pub.State != "ready" {
+		// Counted as one session the search covers and has not indexed,
+		// so behind stays a part of ready, as it is for a scope.
+		cov.Ready, cov.Behind = 1, 1
+		return cov, nil
+	}
+	var r indexedRow
+	err = x.db.QueryRowContext(ctx, `SELECT gen,head FROM indexed WHERE session_uid=?`, uid).Scan(&r.gen, &r.head)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return cov, err
+	}
+	have := err == nil
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	cov.Ready = 1
+	switch {
+	case have && r.gen == pub.Gen:
+		cov.Indexed = 1
+	case x.failed[uid] == pub.Gen && pub.Gen != 0:
+		cov.Failed = 1
+	default:
+		cov.Behind = 1
+	}
+	return cov, nil
+}
+
 // Totals adds up the stats of every indexed session scope reads.
 func (x *Index) Totals(ctx context.Context, scope catalog.Scope) (Totals, error) {
 	out := Totals{Harnesses: []HarnessTotals{}}

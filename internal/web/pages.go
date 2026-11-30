@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"terva.sh/lampi/internal/catalog"
 	"terva.sh/lampi/internal/config"
@@ -222,8 +223,19 @@ type searchView struct {
 	Invalid bool
 	// TooBroad is a search a short term made run out of time.
 	TooBroad bool
-	Form     url.Values
-	Hits     []hitView
+	// SessionBehind is a session search whose session is not indexed at
+	// its published generation yet, so nothing in it is searchable.
+	SessionBehind bool
+	// Moved is a session search whose session was normalized again since
+	// its cursor was read; Gone is one that names a session the viewer
+	// cannot read.
+	Moved, Gone bool
+	// Session is the session the search is limited to, if any; its hits
+	// come in transcript order. AllSessions is the same search without it.
+	// Restart is the same search from its first page.
+	Session, AllSessions, Restart string
+	Form                          url.Values
+	Hits                          []hitView
 	// Terms says, after a search of several terms found nothing, which
 	// terms match on their own.
 	Terms []termView
@@ -269,6 +281,22 @@ func termViews(checks []recall.TermCheck) []termView {
 type hitView struct {
 	recall.Hit
 	Before, Match, After string
+	// InSession links the same search limited to this hit's session,
+	// in transcript order; empty when the search already is.
+	InSession string
+}
+
+// sessionSearchURL is the search q describes, limited to session uid and
+// starting from its first page.
+func sessionSearchURL(q url.Values, uid string) string {
+	v := url.Values{}
+	for k, vals := range q {
+		if k != "cursor" && k != "page" && len(vals) > 0 && vals[0] != "" {
+			v.Set(k, vals[0])
+		}
+	}
+	v.Set("session", uid)
+	return "/search?" + v.Encode()
 }
 
 func splitHit(h recall.Hit) hitView {
@@ -531,6 +559,37 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	d.Search.Asked = true
+	// From the URL, before parsing, so an error page still says the
+	// search is within one session, keeps it in the form, and links out.
+	d.Search.Session = q.Get("session")
+	if d.Search.Session == "" {
+		d.Search.Session = q.Get("session_uid")
+	}
+	// Shown on the page and kept in the form only when it could name a
+	// session; a malformed value is refused by the parser below.
+	if !recall.ValidSessionUID(d.Search.Session) || strings.ContainsFunc(d.Search.Session, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		d.Search.Session = ""
+	}
+	if d.Search.Session != "" {
+		// Lake-wide coverage would contradict a page about one session;
+		// a successful search sets the session's own.
+		d.Search.Coverage = nil
+		all := url.Values{}
+		for k, vals := range q {
+			if k != "session" && k != "session_uid" && k != "cursor" && k != "limit" && len(vals) > 0 && vals[0] != "" {
+				all.Set(k, vals[0])
+			}
+		}
+		d.Search.AllSessions = "/search?" + all.Encode()
+		restart := url.Values{}
+		for k, vals := range q {
+			if k != "cursor" && k != "session" && k != "session_uid" && len(vals) > 0 && vals[0] != "" {
+				restart.Set(k, vals[0])
+			}
+		}
+		restart.Set("session", d.Search.Session)
+		d.Search.Restart = "/search?" + restart.Encode()
+	}
 	req, err := parseSearch(q)
 	if err == nil {
 		ctx, cancel := readContext(r)
@@ -541,14 +600,24 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		page, nav, err = s.index.SearchNumbered(ctx, req)
 		if err == nil {
 			for _, h := range page.Items {
-				d.Search.Hits = append(d.Search.Hits, splitHit(h))
+				v := splitHit(h)
+				if req.Session == "" {
+					v.InSession = sessionSearchURL(q, h.SessionUID)
+				}
+				d.Search.Hits = append(d.Search.Hits, v)
 			}
+
 			d.Search.Terms = termViews(page.Terms)
 			if scopeOf(r).All() {
 				d.Search.Coverage = &page.Coverage
 			}
+			d.Search.SessionBehind = req.Session != "" && len(page.Items) == 0 && (page.Coverage.Behind > 0 || page.Coverage.Failed > 0)
 			d.AsOf = page.AsOf
-			d.Pager = pager(r, nav, nil, page.NextCursor)
+			if req.Session != "" {
+				d.Pager = forwardPager(r, page.NextCursor, len(page.Items))
+			} else {
+				d.Pager = pager(r, nav, nil, page.NextCursor)
+			}
 			render(w, r, d)
 			return
 		}
@@ -561,6 +630,16 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	if errors.Is(err, recall.ErrQueryTooBroad) {
 		d.Search.TooBroad = true
 		renderStatus(w, r, d, http.StatusServiceUnavailable)
+		return
+	}
+	if req.Session != "" && errors.Is(err, recall.ErrGenerationChanged) {
+		d.Search.Moved = true
+		renderStatus(w, r, d, http.StatusConflict)
+		return
+	}
+	if req.Session != "" && errors.Is(err, recall.ErrNotFound) {
+		d.Search.Gone = true
+		renderStatus(w, r, d, http.StatusNotFound)
 		return
 	}
 	pageError(w, r, err)
