@@ -25,7 +25,7 @@ created_at: 2026-11-30T01:04:59Z
 updated_at: 2026-11-30T02:47:58Z
 created_by:
   id: agent:claude-code/scoped-search-1
-  name: ""
+  name: Claude Code local agent
 updated_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
