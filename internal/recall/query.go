@@ -79,7 +79,7 @@ func parseQuery(q string) ([]queryTerm, error) {
 			if end+1 >= len(rs) || querySpace(rs[end+1]) {
 				phrase = true
 				t.Phrase = true
-				t.Text = strings.TrimSpace(string(rs[i+1 : min(end, len(rs))]))
+				t.Text = strings.TrimFunc(string(rs[i+1:min(end, len(rs))]), querySpace)
 				i = end + 1
 				if t.Text == "" {
 					continue

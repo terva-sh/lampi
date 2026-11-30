@@ -37,7 +37,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	terms, _ := parseQuery(req.Query)
 	rows, err := x.db.QueryContext(ctx, query, args...)
 	if err != nil {
-		return page, catalog.PageNavigation{}, tooBroadErr(terms, true, scanErr(err))
+		return page, catalog.PageNavigation{}, tooBroadErr(terms, scanErr(err))
 	}
 	defer rows.Close()
 	current := map[string]int64{}
@@ -49,7 +49,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		var id, gen int64
 		var uid string
 		if err := rows.Scan(&id, &uid, &gen); err != nil {
-			return page, nav, tooBroadErr(terms, true, scanErr(err))
+			return page, nav, tooBroadErr(terms, scanErr(err))
 		}
 		live, seen := current[uid]
 		if !seen {
@@ -84,7 +84,7 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		count++
 	}
 	if err := rows.Err(); err != nil {
-		return page, nav, tooBroadErr(terms, true, scanErr(err))
+		return page, nav, tooBroadErr(terms, scanErr(err))
 	}
 	rows.Close()
 	nav.Current = min(skipped/req.Limit, len(nav.Cursors)-1)

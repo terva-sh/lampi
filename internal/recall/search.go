@@ -244,7 +244,7 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 	}
 	fp := req.fingerprint()
 	terms, _ := parseQuery(req.Query)
-	tooBroad := func(err error) error { return tooBroadErr(terms, false, scanErr(err)) }
+	tooBroad := func(err error) error { return tooBroadErr(terms, scanErr(err)) }
 	req.deadline = scanDeadline(ctx)
 	q, args := searchSQLTerms(req, terms, before)
 	rows, err := x.db.QueryContext(ctx, q, args...)
@@ -339,16 +339,15 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 // ErrQueryTooBroad. A short term is a substring test on every row the
 // long terms matched, which can run out of time where the index alone
 // would not: say so, and how to narrow it, rather than read_unavailable.
-// On a page with a LIMIT, only a positive short term is such a test: an
-// excluded short phrase is checked only on rows the others matched.
-// counting is a scan with no LIMIT, where an excluded short phrase
-// reads every matched row too. The original error is kept for the log.
-func tooBroadErr(terms []queryTerm, counting bool, err error) error {
+// An excluded short phrase counts too: a NOT LIKE that rejects most rows
+// leaves the page unfilled and the scan walking just as long. The
+// original error is kept for the log.
+func tooBroadErr(terms []queryTerm, err error) error {
 	if !errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
 	for _, t := range terms {
-		if t.short() && (counting || !t.Exclude) {
+		if t.short() {
 			return fmt.Errorf("%w: %w", ErrQueryTooBroad, err)
 		}
 	}

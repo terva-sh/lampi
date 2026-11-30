@@ -16,26 +16,27 @@ func TestParseQuery(t *testing.T) {
 	w := func(s string) queryTerm { return queryTerm{Text: s} }
 	ph := func(s string) queryTerm { return queryTerm{Text: s, Phrase: true} }
 	for q, want := range map[string][]queryTerm{
-		"web view":           {w("web"), w("view")},
-		"  web\tview  ":      {w("web"), w("view")},
-		`"web view"`:         {ph("web view")},
-		"web -view":          {w("web"), {Text: "view", Exclude: true}},
-		"go test -v":         {w("go"), w("test"), w("-v")},
-		"git push --force":   {w("git"), w("push"), w("--force")},
-		`-"git push" status`: {{Text: "git push", Phrase: true, Exclude: true}, w("status")},
-		`-"ab" status`:       {{Text: "ab", Phrase: true, Exclude: true}, w("status")},
-		`"unclosed phrase`:   {ph("unclosed phrase")},
-		`"" abc`:             {w("abc")},
-		`foo"bar baz`:        {w(`foo"bar`), w("baz")},
-		`"foo"bar baz`:       {w(`"foo"bar`), w("baz")},
-		`" web view " ok`:    {ph("web view"), w("ok")},
-		`-"go test"ing word`: {{Text: `"go test"ing`, Exclude: true}, w("word")},
-		"no\u00a0such file":  {w("no\u00a0such"), w("file")},
-		"tab\tnew\nline":     {w("tab"), w("new"), w("line")},
-		`"go test"ing x`:     {w(`"go test"ing`), w("x")},
-		`"   " web`:          {w("web")},
-		`a OR b* c:d near`:   {w("a"), w("OR"), w("b*"), w("c:d"), w("near")},
-		"ünïcödé":            {w("ünïcödé")},
+		"web view":             {w("web"), w("view")},
+		"  web\tview  ":        {w("web"), w("view")},
+		`"web view"`:           {ph("web view")},
+		"web -view":            {w("web"), {Text: "view", Exclude: true}},
+		"go test -v":           {w("go"), w("test"), w("-v")},
+		"git push --force":     {w("git"), w("push"), w("--force")},
+		`-"git push" status`:   {{Text: "git push", Phrase: true, Exclude: true}, w("status")},
+		`-"ab" status`:         {{Text: "ab", Phrase: true, Exclude: true}, w("status")},
+		`"unclosed phrase`:     {ph("unclosed phrase")},
+		`"" abc`:               {w("abc")},
+		`foo"bar baz`:          {w(`foo"bar`), w("baz")},
+		`"foo"bar baz`:         {w(`"foo"bar`), w("baz")},
+		`" web view " ok`:      {ph("web view"), w("ok")},
+		`-"go test"ing word`:   {{Text: `"go test"ing`, Exclude: true}, w("word")},
+		"no\u00a0such file":    {w("no\u00a0such"), w("file")},
+		"\"\u00a0foo bar \" x": {ph("\u00a0foo bar"), w("x")},
+		"tab\tnew\nline":       {w("tab"), w("new"), w("line")},
+		`"go test"ing x`:       {w(`"go test"ing`), w("x")},
+		`"   " web`:            {w("web")},
+		`a OR b* c:d near`:     {w("a"), w("OR"), w("b*"), w("c:d"), w("near")},
+		"ünïcödé":              {w("ünïcödé")},
 	} {
 		got, err := parseQuery(q)
 		if err != nil || !reflect.DeepEqual(got, want) {
@@ -177,8 +178,8 @@ func TestSearchShortTermTimeoutIsTooBroad(t *testing.T) {
 	if _, err := x.Search(ctx, SearchRequest{Scope: catalog.AllBays(), Query: "test"}); errors.Is(err, ErrQueryTooBroad) || !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("long term: %v", err)
 	}
-	// An excluded short phrase only narrows rows already matched.
-	if _, err := x.Search(ctx, SearchRequest{Scope: catalog.AllBays(), Query: `test -"xy"`}); errors.Is(err, ErrQueryTooBroad) {
+	// So can an excluded short phrase that rejects most rows.
+	if _, err := x.Search(ctx, SearchRequest{Scope: catalog.AllBays(), Query: `test -"xy"`}); !errors.Is(err, ErrQueryTooBroad) {
 		t.Errorf("excluded short phrase: %v", err)
 	}
 }
@@ -233,7 +234,9 @@ func TestScanDeadlineGuardEndsAScan(t *testing.T) {
 	x := openIndex(t, s)
 	pass(t, x)
 	terms, _ := parseQuery("common zz")
-	req := SearchRequest{Scope: catalog.AllBays(), Query: "common zz", Limit: 10, deadline: time.Now().Add(-time.Second).UnixNano()}
+	past, cancel := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
+	defer cancel()
+	req := SearchRequest{Scope: catalog.AllBays(), Query: "common zz", Limit: 10, deadline: scanDeadline(past)}
 	q, args := searchSQLTerms(req, terms, -1)
 	rows, err := x.db.Query(q, args...)
 	if err == nil {
@@ -242,7 +245,7 @@ func TestScanDeadlineGuardEndsAScan(t *testing.T) {
 		err = rows.Err()
 		rows.Close()
 	}
-	if !errors.Is(scanErr(err), context.DeadlineExceeded) || !errors.Is(tooBroadErr(terms, false, scanErr(err)), ErrQueryTooBroad) {
+	if !errors.Is(scanErr(err), context.DeadlineExceeded) || !errors.Is(tooBroadErr(terms, scanErr(err)), ErrQueryTooBroad) {
 		t.Fatalf("a scan past its deadline: %v", err)
 	}
 	// Without a deadline the guard is left out and the scan finishes.
@@ -261,10 +264,9 @@ func TestScanDeadlineGuardEndsAScan(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows.Close()
-	// An excluded short phrase counts as too broad only for the count
-	// scan, which has no LIMIT.
+	// An excluded short phrase can make a scan as long as a positive one.
 	excl, _ := parseQuery(`common -"zz"`)
-	if errors.Is(tooBroadErr(excl, false, context.DeadlineExceeded), ErrQueryTooBroad) || !errors.Is(tooBroadErr(excl, true, context.DeadlineExceeded), ErrQueryTooBroad) {
+	if !errors.Is(tooBroadErr(excl, context.DeadlineExceeded), ErrQueryTooBroad) {
 		t.Fatal("excluded short phrase mapping")
 	}
 }
