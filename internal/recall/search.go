@@ -275,6 +275,13 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 			return page, err
 		}
 		page.Coverage = cov
+		// A session not ready, or not yet indexed at its published
+		// generation, has no rows a search would show: answer an empty
+		// page whose coverage says so, rather than a cursor bound to a
+		// generation already replaced, whose next page could only fail.
+		if cov.Ready == 0 || cov.Behind > 0 || cov.Failed > 0 {
+			return page, nil
+		}
 	case req.ids == nil && !req.Scope.All():
 		// A numbered page's ids were already narrowed to the scope, and
 		// its caller shows coverage only to a caller that reads every bay.

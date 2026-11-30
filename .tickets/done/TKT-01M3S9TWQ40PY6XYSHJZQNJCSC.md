@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-09-30T13:59:59Z
-updated_at: 2026-11-30T04:33:21Z
+updated_at: 2026-11-30T04:54:18Z
 created_by:
   id: agent:claude-code/cb0b017c
   name: ""
@@ -84,6 +84,10 @@ All are under the 5 s budget. The cost follows the term's lake-wide match count,
 **agent:claude-code/scoped-search-1** at 2026-11-30T04:33:21Z
 
 Review follow-up (64d6147). The search form carries session as a hidden field. A session search's timeout with text is query_too_broad. The scope check runs before coverage, and coverage counts the one session. session_uid is accepted as an alias for session, but not both at once. The forward pager shows 'N shown, more available' and a First link. Left for later: choosing the plan by term frequency, docs_session for a term so common that 50 hits sit near the start of the session, which measured 10–15 ms for 'the', against FTS-driven for everything else. That needs a cheap frequency estimate, and today's worst case (about 1 s warm, 3.8 s cold) fits the budget.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T04:54:18Z
+
+This note supersedes the plan's line naming the MCP argument 'session'. The MCP search tool's argument is session_uid, and the tool refuses 'session', so its audit line always names the session. The web route takes 'session' or 'session_uid', not both; an empty value is refused. Fourth review follow-up: a session not ready, or not yet indexed at its published generation, answers an empty first page whose coverage says so, with no cursor. Before, the page offered a Next whose page could only fail. The page reads 'This session is not searchable yet'.
 
 ## Summary
 

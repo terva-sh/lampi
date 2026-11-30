@@ -297,6 +297,12 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 	if w.Code != 400 || !strings.Contains(body, "This search is within session") || !strings.Contains(body, `name="session" value="`+uid+`"`) {
 		t.Fatalf("refused session search: %d %s", w.Code, body)
 	}
+	// An empty session is refused, not read as every session.
+	for _, name := range []string{"session", "session_uid"} {
+		if w := get(h, "/api/web/v1/search?q=needle&"+name+"=", cookie); w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"`+name+`"`) {
+			t.Fatalf("empty %s: %d %s", name, w.Code, w.Body.String())
+		}
+	}
 	// A bad uid names the parameter it came in.
 	if w := get(h, "/api/web/v1/search?q=needle&session_uid=..%2Fx", cookie); w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"session_uid"`) {
 		t.Fatalf("bad session_uid: %d %s", w.Code, w.Body.String())
@@ -308,6 +314,15 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 		t.Fatal("no next link")
 	}
 	publishEvents(t, lake, uid, 8, func(i int) string { return fmt.Sprintf("needle again %d", i) })
+	if err := indexes[lake].Pass(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Published but not indexed yet: a fresh session search says so,
+	// with no Next link and no lake-wide coverage.
+	publishEvents(t, lake, uid, 7, func(i int) string { return fmt.Sprintf("needle once more %d", i) })
+	if body := get(h, "/search?q=needle&session="+uid, cookie).Body.String(); !strings.Contains(body, "This session is not searchable yet") || strings.Contains(body, `aria-label="Next page"`) || strings.Contains(body, "Searching ") {
+		t.Fatalf("index behind: %s", body)
+	}
 	if err := indexes[lake].Pass(t.Context()); err != nil {
 		t.Fatal(err)
 	}

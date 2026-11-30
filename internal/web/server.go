@@ -543,7 +543,9 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 		}
 		name, req.Session = "session_uid", q.Get("session_uid")
 	}
-	if req.Session != "" && !recall.ValidSessionUID(req.Session) {
+	// Present but empty is refused, not read as no session: a search
+	// meant for one session must not quietly widen to every session.
+	if (q.Has(name) && req.Session == "") || (req.Session != "" && !recall.ValidSessionUID(req.Session)) {
 		return req, &recall.FilterError{Param: name}
 	}
 	switch q.Get("tool_error") {

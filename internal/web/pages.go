@@ -222,6 +222,9 @@ type searchView struct {
 	Invalid bool
 	// TooBroad is a search a short term made run out of time.
 	TooBroad bool
+	// SessionBehind is a session search whose session is not indexed at
+	// its published generation yet, so nothing in it is searchable.
+	SessionBehind bool
 	// Moved is a session search whose session was normalized again since
 	// its cursor was read; Gone is one that names a session the viewer
 	// cannot read.
@@ -562,6 +565,9 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		d.Search.Session = q.Get("session_uid")
 	}
 	if d.Search.Session != "" {
+		// Lake-wide coverage would contradict a page about one session;
+		// a successful search sets the session's own.
+		d.Search.Coverage = nil
 		all := url.Values{}
 		for k, vals := range q {
 			if k != "session" && k != "session_uid" && k != "cursor" && len(vals) > 0 && vals[0] != "" {
@@ -598,6 +604,7 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 			if scopeOf(r).All() {
 				d.Search.Coverage = &page.Coverage
 			}
+			d.Search.SessionBehind = req.Session != "" && page.Coverage.Indexed == 0
 			d.AsOf = page.AsOf
 			if req.Session != "" {
 				d.Pager = forwardPager(r, page.NextCursor, len(page.Items))

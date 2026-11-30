@@ -149,3 +149,22 @@ func TestSessionCursorRefusesANewGeneration(t *testing.T) {
 		t.Fatalf("page query without the generation: %s", plan)
 	}
 }
+
+// A session whose index lags its publication answers an empty first
+// page whose coverage says so, with no cursor that could only fail.
+func TestSessionSearchWhileItsIndexIsBehind(t *testing.T) {
+	s := lake(t)
+	a := ingestAs(t, s, "claude", "behind", "")
+	publish(t, s, a, events(10, func(i int) string { return "needle" }))
+	x := openIndex(t, s)
+	pass(t, x)
+	publish(t, s, a, events(12, func(i int) string { return "needle" }))
+	p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 3})
+	if len(p.Items) != 0 || p.NextCursor != "" || p.Coverage.Behind != 1 || p.Coverage.Indexed != 0 || p.Terms != nil {
+		t.Fatalf("index behind: %+v", p)
+	}
+	pass(t, x)
+	if p := search(t, x, SearchRequest{Scope: catalog.AllBays(), Query: "needle", Session: a, Limit: 3}); len(p.Items) != 3 || p.NextCursor == "" || p.Coverage.Indexed != 1 {
+		t.Fatalf("after the pass: %+v", p)
+	}
+}
