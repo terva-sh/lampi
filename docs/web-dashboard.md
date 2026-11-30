@@ -1035,6 +1035,10 @@ they stay in each machine's `config.json`.
 Paginated sessions, search hits, transcripts, conflicts, artifact history and
 provenance have controls above and below the list. They show the current and
 total page count, nearby page numbers, and first, previous, next and last links.
+Search counts only the requested page and the ten after it, for about a second
+at most, so a common search shows "Page 1 of 11+, more available" and no last
+link; a page deeper than that pages forward without numbers. A search limited
+to one session always pages forward without numbers.
 Links keep the active filters and page size. Transcript links pin the published
 generation; a changed transcript asks the reader to reload. Large events can
 fill a transcript page's byte budget before its event limit, and page numbers

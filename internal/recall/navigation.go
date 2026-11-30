@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"time"
 
 	"terva.sh/lampi/internal/catalog"
 )
@@ -51,7 +52,27 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	ids := make([]int64, 0, req.Limit)
 	count, skipped := 0, 0
 	previous := int64(0)
+	// Counting every match to number every page took about 18 s for a
+	// common term on a lake of 2.8M events (TKT-01M8NAH68385VBE6FPW3MWY3GG).
+	// Count only as far as the requested page plus numberedAhead pages,
+	// or for countBudget, and say more pages follow.
+	start := time.Now()
+	stop := func() bool {
+		filled := len(ids) == req.Limit+1
+		return filled && (count >= skipped+(numberedAhead+1)*req.Limit || time.Since(start) > countBudget)
+	}
+	deep := false
 	for rows.Next() {
+		if !nav.More && stop() {
+			nav.More = true
+			break
+		}
+		// A page deeper than the count reaches in time is read by its
+		// cursor alone, with no page numbers.
+		if before > 0 && len(ids) == 0 && time.Since(start) > countBudget {
+			deep = true
+			break
+		}
 		var id, gen int64
 		var uid string
 		if err := rows.Scan(&id, &uid, &gen); err != nil {
@@ -93,6 +114,10 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 		return page, nav, tooBroadErr(terms, scanErr(err))
 	}
 	rows.Close()
+	if deep {
+		page, err := x.Search(ctx, req)
+		return page, catalog.PageNavigation{}, err
+	}
 	nav.Current = min(skipped/req.Limit, len(nav.Cursors)-1)
 	req.ids = ids
 	page, err = x.Search(ctx, req)
@@ -106,6 +131,14 @@ func (x *Index) SearchNumbered(ctx context.Context, req SearchRequest) (SearchPa
 	}
 	return page, nav, err
 }
+
+// Numbered search pages: how many pages past the requested one are
+// counted and linked, and how long counting may take before the page
+// says more follow instead.
+const numberedAhead = 10
+
+// countBudget is a variable so a test can reach the deep-page path.
+var countBudget = time.Second
 
 // EventNavigation finds actual page boundaries, including the byte limit.
 // It splits at PageBytes, so it matches pages read with the default

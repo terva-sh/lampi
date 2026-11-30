@@ -3,7 +3,7 @@ schema: 3
 id: TKT-01M8NAH68385VBE6FPW3MWY3GG
 title: "Search page: numbered paging counts every match, ~18 s on a big lake"
 type: bug
-status: draft
+status: done
 status_reason: null
 priority: high
 due_on: null
@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T04:13:42Z
-updated_at: 2026-11-30T04:13:42Z
+updated_at: 2026-11-30T05:51:38Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -41,3 +41,17 @@ The read budget is 5 s. Since #274, the deadline guard ends the scan, so the pag
 ### Approach
 
 Bound the count. Walk at most a cap of matches, such as 10 pages' worth, build links for those, and say "more available" past them, as the search epic TKT-01M3S9TCEE0TKQFGS4DSV15ZAF ("Search: a page built for recall") already asks: no total count. Keep the visibility checks per counted row.
+
+## Implementation plan
+
+SearchNumbered counts visible hits newest first only until the requested page is filled and numberedAhead (10) more pages are counted, or for countBudget (1 s), then sets PageNavigation.More. The pager shows 'Page N of M+, more available' with no Last link. A page deeper than the count reaches in time is read by its cursor alone, with no numbers and a forward pager.
+
+## Notes
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T05:51:37Z
+
+Implemented on fix/numbered-search-count. TestNumberedSearchCountsABoundedWindow covers: first page with 11 cursors and More; page 6 moving the window; a short list counted whole; the deep page read by cursor when the budget is spent. TestSearchPageSaysMorePagesFollow covers the label and the missing Last link. Not measured on the live index copy, because the count's per-session checks need the catalog, which the copy lacks. The scan now stops after about 550 visible hits at limit 50, or after 1 s, instead of reading every match: about 18 s for 'the ui' before.
+
+## Summary
+
+The dashboard's numbered search pages count only the requested page and the ten after it, for about a second at most, then say 'N+, more available' with no last link. A deeper page is read by its cursor. This replaces an unbounded count that took about 18 s for a common term.
