@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-09-30T13:59:59Z
-updated_at: 2026-11-30T04:54:18Z
+updated_at: 2026-11-30T05:06:56Z
 created_by:
   id: agent:claude-code/cb0b017c
   name: ""
@@ -88,6 +88,10 @@ Review follow-up (64d6147). The search form carries session as a hidden field. A
 **agent:claude-code/scoped-search-1** at 2026-11-30T04:54:18Z
 
 This note supersedes the plan's line naming the MCP argument 'session'. The MCP search tool's argument is session_uid, and the tool refuses 'session', so its audit line always names the session. The web route takes 'session' or 'session_uid', not both; an empty value is refused. Fourth review follow-up: a session not ready, or not yet indexed at its published generation, answers an empty first page whose coverage says so, with no cursor. Before, the page offered a Next whose page could only fail. The page reads 'This session is not searchable yet'.
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T05:06:56Z
+
+Fifth review follow-up. If a session moves to a new generation between the coverage check and the hit filter, a session page whose rows were dropped now answers the not-searchable page, or generation_changed if the new generation is already indexed, never a cursor bound to the old generation. That race has no deterministic test; the branch is a few lines and covered by reasoning. The generation_changed hint fits tools without gen. The query_too_broad hint adds 'the lake may be busy: try again shortly'. Keeping the mapping was deliberate: a session search's sort puts its whole cost in the driver's first step, which is interrupted without the guard's marker. The session banner shows only a well-formed ASCII uid, and the changed and unreadable panels key on the parsed request.
 
 ## Summary
 

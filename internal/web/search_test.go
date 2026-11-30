@@ -303,6 +303,10 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 			t.Fatalf("empty %s: %d %s", name, w.Code, w.Body.String())
 		}
 	}
+	// A malformed session is refused and never shown as one.
+	if w := get(h, "/search?q=needle&session="+url.QueryEscape("éééééé"), cookie); w.Code != 404 || !strings.Contains(w.Body.String(), "That session is not readable") || strings.Contains(w.Body.String(), "This search is within session") {
+		t.Fatalf("malformed session banner: %d %s", w.Code, w.Body.String())
+	}
 	// A bad uid names the parameter it came in.
 	if w := get(h, "/api/web/v1/search?q=needle&session_uid=..%2Fx", cookie); w.Code != 400 || !strings.Contains(w.Body.String(), `"param":"session_uid"`) {
 		t.Fatalf("bad session_uid: %d %s", w.Code, w.Body.String())

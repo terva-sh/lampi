@@ -390,6 +390,20 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 			page.Items = append(page.Items, f.hit)
 		}
 	}
+	// Within one session, a dropped row means the session moved to a new
+	// generation during the read, so a cursor built from these rows
+	// could only fail. Answer as for a session not yet searchable.
+	if req.Session != "" && len(page.Items) < len(hits) {
+		page.Items = []Hit{}
+		if page.Coverage, err = x.sessionCoverage(ctx, req.Session); err != nil {
+			return page, err
+		}
+		if page.Coverage.Indexed > 0 {
+			// Indexed again already: the reader started on the old one.
+			return page, ErrGenerationChanged
+		}
+		return page, nil
+	}
 	if more {
 		last := hits[len(hits)-1]
 		c := searchCursor{V: searchCursorVersion, Filter: fp, Before: last.id}

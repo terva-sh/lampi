@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"terva.sh/lampi/internal/catalog"
 	"terva.sh/lampi/internal/config"
@@ -564,6 +565,11 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 	if d.Search.Session == "" {
 		d.Search.Session = q.Get("session_uid")
 	}
+	// Shown on the page and kept in the form only when it could name a
+	// session; a malformed value is refused by the parser below.
+	if !recall.ValidSessionUID(d.Search.Session) || strings.ContainsFunc(d.Search.Session, func(r rune) bool { return r >= utf8.RuneSelf }) {
+		d.Search.Session = ""
+	}
 	if d.Search.Session != "" {
 		// Lake-wide coverage would contradict a page about one session;
 		// a successful search sets the session's own.
@@ -625,12 +631,12 @@ func (s *Server) searchPage(w http.ResponseWriter, r *http.Request) {
 		renderStatus(w, r, d, http.StatusServiceUnavailable)
 		return
 	}
-	if d.Search.Session != "" && errors.Is(err, recall.ErrGenerationChanged) {
+	if req.Session != "" && errors.Is(err, recall.ErrGenerationChanged) {
 		d.Search.Moved = true
 		renderStatus(w, r, d, http.StatusConflict)
 		return
 	}
-	if d.Search.Session != "" && errors.Is(err, recall.ErrNotFound) {
+	if req.Session != "" && errors.Is(err, recall.ErrNotFound) {
 		d.Search.Gone = true
 		renderStatus(w, r, d, http.StatusNotFound)
 		return
