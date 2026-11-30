@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T06:11:52Z
-updated_at: 2026-11-30T06:11:52Z
+updated_at: 2026-11-30T06:14:10Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -32,16 +32,23 @@ extensions: {}
 
 ## Description
 
-Found in the 2026-11-29 MCP exploration against lampi.brokkr. The handoff for that run is `~/.local/state/terva/handoffs/2026-11-29-lampi-mcp-findings.md` on the owner's workstation.
+Found in the 2026-11-29 MCP exploration against lampi.brokkr.
 
-`tool_stats` failed with `read_unavailable` after about 4.5 s for a window of about two months. About 30 days succeeded in 4.4 s, so the cost grows with the window and crosses the 5 s read budget somewhere between one and two months.
+- About 30 days: the call succeeded in 4.4 s.
+- About two months: it failed with `read_unavailable`. The client saw the failure after about 4.5 s.
+
+The cost grows with the window, so somewhere between one and two months it crosses the 5 s read budget (`readTimeout` in `internal/web/server.go`). The client-side 4.5 s is less than that budget, so the server-side duration is not known yet.
 
 ### Questions
 
-- Where does the time go? The per-tool totals scan `stats` rows and the tool-call rows of every session in range. Measure on the live index copy (the spike's copy in `/var/tmp/lampi-spike` on brokkr, while it exists).
-- Is a precomputed daily rollup worth it, or is a clearer error enough? The error could say how far the read got and suggest a shorter range or `bucket`.
-- `all: true` reads every recorded time. Does it time out on the live lake today?
+- **Is it the budget?** Measure the server-side duration, for example from the request log line. Check whether the failure is the read deadline, or another error that `failure()` also maps to `read_unavailable`.
+- **Where does the time go?** The per-tool totals scan `stats` rows and the tool-call rows of every session in range. Measure on a copy of the live index, made with SQLite's backup API as in the spike TKT-01M3S9TWGZBF1SCKTKTE976ABH (Spike: time grouped search and the session walk on an index copy).
+- **Rollup or hint?** Is a precomputed daily rollup worth it, or is a better error enough?
+- **`all: true`.** It reads every recorded time. Does it time out on the live lake today?
 
-### Acceptance
+The current `read_unavailable` hint says "The read ran out of time. Narrow it with filters, a project or a time range." For `tool_stats` it should name the window that was asked for, and suggest a shorter `since` or a coarser `bucket`.
 
-A two-month `tool_stats` either answers within the budget, or fails with a hint that names the window as the cause and suggests a narrower one. It should not fail with a generic `read_unavailable`.
+## Acceptance criteria
+
+- [ ] The server-side duration and cause of the two-month failure are recorded
+- [ ] A two-month tool_stats answers within the read budget, or fails with a hint that names the window and suggests a shorter since or a coarser bucket

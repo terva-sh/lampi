@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-11-30T06:11:53Z
-updated_at: 2026-11-30T06:11:53Z
+updated_at: 2026-11-30T06:14:10Z
 created_by:
   id: agent:claude-code/scoped-search-1
   name: Claude Code local agent
@@ -32,16 +32,16 @@ extensions: {}
 
 ## Description
 
-Measured 2026-11-30: the 14 MCP tool definitions encode to 24,696 bytes (`json.Marshal(mcpTools)`). A client puts those into the model's context in every session where the lampi server is enabled, before any call. In tokens that is roughly 6,000 per session.
+Measured 2026-11-30: the 14 MCP tool definitions encode to 24,696 bytes (`json.Marshal(mcpTools)` in `internal/web`). A client puts them into the model's context in every session where the lampi server is enabled, before any call. That is roughly 6,000 tokens per session.
 
 ### Questions
 
-- Which descriptions repeat what the schema already says, or explain details an agent rarely needs? The bay tools (`select_sessions`, `preview_bay_migration`, `preview_bay_rule`, `recommend_bays`) are long and used rarely.
-- Can rarely used detail move into the `instructions` text, or into the `hint` of the error an agent sees when it gets something wrong?
-- Would splitting the bay tools into a separate, opt-in tool set help? For example, a server flag or a second token permission.
+- **What can go?** Which descriptions repeat what the schema already says, or explain details an agent rarely needs? The bay tools (`select_sessions`, `preview_bay_migration`, `preview_bay_rule`, `recommend_bays`) are long and rarely used.
+- **Where can detail move?** Can rarely used detail go into the `instructions` text, or into the `hint` of the error an agent sees when it gets something wrong?
+- **Opt-in bay tools?** Would splitting the bay tools into a separate, opt-in set help? For example, a server flag, or a second token permission.
 
-### Acceptance
+## Acceptance criteria
 
-- The definitions shrink measurably, with a target to be set after the audit.
-- A test pins the encoded size, so it does not creep back.
-- An agent's first calls in the exploration still succeed.
+- [ ] The encoded tool definitions shrink, against a target set after the audit
+- [ ] A test pins the encoded size so it does not creep back
+- [ ] The recall calls from the 2026-11-29 exploration still succeed with the trimmed definitions
