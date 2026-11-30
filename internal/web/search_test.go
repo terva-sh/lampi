@@ -255,7 +255,7 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 	}
 	w = get(h, "/search?q=needle&limit=2&session="+uid, cookie)
 	body = w.Body.String()
-	if w.Code != 200 || !strings.Contains(body, "in transcript order") || strings.Contains(body, "More in this session") || !strings.Contains(body, "2 shown, more available") || !strings.Contains(body, "Search all sessions") || strings.Contains(body, "First page") {
+	if w.Code != 200 || !strings.Contains(body, "in transcript order") || strings.Contains(body, "More in this session") || !strings.Contains(body, "2 on this page, more available") || !strings.Contains(body, "Search all sessions") || strings.Contains(body, "First page") {
 		t.Fatalf("session search: %d %s", w.Code, body)
 	}
 	// The form keeps the session, so changing the text stays within it.
@@ -268,7 +268,7 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 		t.Fatalf("no next link: %s", body)
 	}
 	w = get(h, html.UnescapeString(next[1]), cookie)
-	if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, `aria-label="First page"`) || !strings.Contains(body, "2 shown, more available") {
+	if body := w.Body.String(); w.Code != 200 || !strings.Contains(body, `aria-label="First page"`) || !strings.Contains(body, "2 on this page, more available") {
 		t.Fatalf("second page: %d %s", w.Code, body)
 	}
 	// session_uid is accepted as the parameter's name, but not with session.
@@ -288,7 +288,7 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 		t.Fatalf("session_uid page: %d %s", w.Code, body)
 	}
 	// Everything on one page still says how many hits it holds.
-	if body := get(h, "/search?q=needle&session="+uid, cookie).Body.String(); !strings.Contains(body, "6 shown") || strings.Contains(body, "more available") {
+	if body := get(h, "/search?q=needle&session="+uid, cookie).Body.String(); !strings.Contains(body, "6 on this page") || strings.Contains(body, "more available") {
 		t.Fatalf("one page: %s", body)
 	}
 	// A refused session search keeps the session and says so.
@@ -304,7 +304,7 @@ func TestSearchPageWithinOneSession(t *testing.T) {
 		}
 	}
 	// A malformed session is refused and never shown as one.
-	if w := get(h, "/search?q=needle&session="+url.QueryEscape("éééééé"), cookie); w.Code != 404 || !strings.Contains(w.Body.String(), "That session is not readable") || strings.Contains(w.Body.String(), "This search is within session") {
+	if w := get(h, "/search?q=needle&session="+url.QueryEscape("éééééé"), cookie); w.Code != 400 || strings.Contains(w.Body.String(), "This search is within session") {
 		t.Fatalf("malformed session banner: %d %s", w.Code, w.Body.String())
 	}
 	// A bad uid names the parameter it came in.

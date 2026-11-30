@@ -7,5 +7,5 @@
 {{if .Next}}<a class="button quiet" href="{{.Next}}" aria-label="Next page">Next →</a>{{else}}<span class="button quiet disabled" aria-disabled="true">Next →</span>{{end}}
 {{if .Last}}<a class="button quiet" href="{{.Last}}" aria-label="Last page">Last »</a>{{else}}<span class="button quiet disabled" aria-disabled="true">Last »</span>{{end}}
 </div></nav>{{else if .Forward}}<nav class="pagination" aria-label="Pagination">
-<span class="page-count">{{.Shown}} shown{{if .Next}}, more available{{end}}</span>
+<span class="page-count">{{.Shown}} on this page{{if .Next}}, more available{{end}}</span>
 {{if or .First .Next}}<div class="page-controls">{{if .First}}<a class="button quiet" href="{{.First}}" aria-label="First page">« First</a>{{end}}{{if .Next}}<a class="button quiet" href="{{.Next}}" aria-label="Next page">Next →</a>{{end}}</div>{{end}}</nav>{{end}}{{end}}

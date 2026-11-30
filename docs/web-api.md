@@ -638,7 +638,7 @@ Text is returned exactly as stored. The web page renders it as plain text.
 | `tool` | Exact tool name, case-sensitive, up to 256 bytes. |
 | `tool_error` | `true` or `false`, matching the recorded flag. A result whose harness did not record it matches neither. |
 | `raw_type` | Exact harness record type, up to 256 bytes. |
-| `session` | Only this session, by `session_uid`, which is also accepted as the parameter's name (not both). Its hits come in transcript order, earliest first, and `next_cursor` continues by position within the generation it was read in; if the session was normalized again since, the next page is `409 generation_changed`, so search again. A session the caller cannot read is `404 not_found`, and `coverage` counts that one session. |
+| `session` | Only this session, by `session_uid`, which is also accepted as the parameter's name (not both). Its hits come in transcript order, earliest first, and `next_cursor` continues by position within the generation it was read in; if the session was normalized again since, the next page is `409 generation_changed`, so search again. A session the caller cannot read is `404 not_found`, and `coverage` counts that one session: `behind_sessions` 1 with no items means it is not searchable yet (still normalizing or indexing), so search again shortly. |
 | `limit` | 1–200, default 50. |
 | `cursor` | Continues from `next_cursor`. It is bound to the other parameters. A cursor issued by a lake from before multi-term queries is refused as `invalid_request`, since it would continue under different matching; search again without it. |
 

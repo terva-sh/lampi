@@ -510,15 +510,19 @@ func (x *Index) scopeCoverage(ctx context.Context, uids []string) (Coverage, err
 }
 
 // sessionCoverage is scopeCoverage for one session, from its own
-// publication and index rows rather than a listing of the lake.
+// publication and index rows rather than a listing of the lake. A
+// session still normalizing counts as behind, so a caller can tell "not
+// searchable yet" from "no matches"; one with no publication is
+// ErrNotFound.
 func (x *Index) sessionCoverage(ctx context.Context, uid string) (Coverage, error) {
 	cov := Coverage{LastReconcile: x.Coverage().LastReconcile}
 	pub, err := x.reader.publication(ctx, uid)
-	if errors.Is(err, ErrNotFound) {
-		return cov, nil
-	}
-	if err != nil || pub.State != "ready" {
+	if err != nil {
 		return cov, err
+	}
+	if pub.State != "ready" {
+		cov.Behind = 1
+		return cov, nil
 	}
 	var r indexedRow
 	err = x.db.QueryRowContext(ctx, `SELECT gen,head FROM indexed WHERE session_uid=?`, uid).Scan(&r.gen, &r.head)

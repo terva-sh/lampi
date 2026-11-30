@@ -279,8 +279,10 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		// generation, has no rows a search would show: answer an empty
 		// page whose coverage says so, rather than a cursor bound to a
 		// generation already replaced, whose next page could only fail.
-		if cov.Ready == 0 || cov.Behind > 0 || cov.Failed > 0 {
-			return page, nil
+		// Generation alone decides, as the hit filter does; a head that
+		// lags with the same generation still searches.
+		if searchable, err := x.sessionSearchable(ctx, req.Session); err != nil || !searchable {
+			return page, err
 		}
 	case req.ids == nil && !req.Scope.All():
 		// A numbered page's ids were already narrowed to the scope, and
@@ -398,9 +400,14 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		if page.Coverage, err = x.sessionCoverage(ctx, req.Session); err != nil {
 			return page, err
 		}
-		if page.Coverage.Indexed > 0 {
-			// Indexed again already: the reader started on the old one.
+		if req.afterSet {
+			// A reader paging the old generation.
 			return page, ErrGenerationChanged
+		}
+		// A first page reports the session as not searchable yet; the
+		// reader can search again.
+		if page.Coverage.Behind == 0 {
+			page.Coverage.Behind, page.Coverage.Indexed = 1, 0
 		}
 		return page, nil
 	}
@@ -418,6 +425,17 @@ func (x *Index) Search(ctx context.Context, req SearchRequest) (SearchPage, erro
 		page.Terms = x.probeTerms(ctx, req, terms)
 	}
 	return page, nil
+}
+
+// sessionSearchable reports whether uid is published and indexed at the
+// same generation, which is what lets its rows be shown.
+func (x *Index) sessionSearchable(ctx context.Context, uid string) (bool, error) {
+	pub, err := x.reader.publication(ctx, uid)
+	if err != nil || pub.State != "ready" {
+		return false, err
+	}
+	moved, err := x.sessionMoved(ctx, uid, pub.Gen)
+	return !moved, err
 }
 
 // sessionMoved reports whether uid is no longer published and indexed

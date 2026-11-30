@@ -15,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"terva.sh/lampi/internal/catalog"
 	"terva.sh/lampi/internal/config"
@@ -545,7 +546,7 @@ func parseSearch(q url.Values) (recall.SearchRequest, error) {
 	}
 	// Present but empty is refused, not read as no session: a search
 	// meant for one session must not quietly widen to every session.
-	if (q.Has(name) && req.Session == "") || (req.Session != "" && !recall.ValidSessionUID(req.Session)) {
+	if (q.Has(name) && req.Session == "") || (req.Session != "" && (!recall.ValidSessionUID(req.Session) || strings.ContainsFunc(req.Session, func(r rune) bool { return r >= utf8.RuneSelf }))) {
 		return req, &recall.FilterError{Param: name}
 	}
 	switch q.Get("tool_error") {
