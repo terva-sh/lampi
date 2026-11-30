@@ -20,7 +20,7 @@ references: []
 claim: null
 archive: null
 created_at: 2026-09-30T13:59:59Z
-updated_at: 2026-11-30T04:24:57Z
+updated_at: 2026-11-30T04:33:21Z
 created_by:
   id: agent:claude-code/cb0b017c
   name: ""
@@ -80,6 +80,10 @@ All are under the 5 s budget. The cost follows the term's lake-wide match count,
 - `TestSearchWithinOneSession`: transcript order with paging, event filter only, scope (`not_found`), a bad uid naming `session`, cursors that cannot cross sessions, the plans (FTS-driven with text, `docs_session` with no sort without), zero-hit terms within a session, and the numbered path.
 - `TestSearchPageWithinOneSession`: the labels, "More in this session", the forward pager, transcript order on the page, and 404 for an unknown session.
 - `go vet`, `gofmt` and `go test ./...` pass except `internal/upload` `TestAttemptRecordsTheLastError` (TKT-01M8MB5BCKS3SSRA96R8WQQXPR, "upload test assumes 127.0.0.1:1 refuses at once; hangs on WSL2").
+
+**agent:claude-code/scoped-search-1** at 2026-11-30T04:33:21Z
+
+Review follow-up (64d6147). The search form carries session as a hidden field. A session search's timeout with text is query_too_broad. The scope check runs before coverage, and coverage counts the one session. session_uid is accepted as an alias for session, but not both at once. The forward pager shows 'N shown, more available' and a First link. Left for later: choosing the plan by term frequency, docs_session for a term so common that 50 hits sit near the start of the session, which measured 10–15 ms for 'the', against FTS-driven for everything else. That needs a cheap frequency estimate, and today's worst case (about 1 s warm, 3.8 s cold) fits the budget.
 
 ## Summary
 
